@@ -53,7 +53,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "lint": "eslint src test",
     "test": "vitest run test/unit",
-    "test:integration": "vitest run test/integration",
+    "test:integration": "vitest run test/integration --no-file-parallelism",
     "codegen:check": "node scripts/dev/codegen-check.js"
   },
   "peerDependencies": {

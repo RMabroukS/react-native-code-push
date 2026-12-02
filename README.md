@@ -460,9 +460,13 @@ ANDROID_JAR=$ANDROID_HOME/platforms/android-35/android.jar scripts/dev/java-comp
 ```
 
 The integration test starts the server from `CODEPUSH_SERVER_DIR` (built with
-`pnpm --filter @cpc/server build`) with JSON storage on port 3971 (`PORT`), releases Hermes-style
+`pnpm --filter @cpc/server build`) with JSON storage on port 3971 (`PORT`; the files run one after the other), releases Hermes-style
 packages through the management API and runs update check → download → report status, a diff update,
 and `sync()` end to end. With `redis-server` on the PATH it also checks the server's metrics.
+`test/integration/crash-segments.integration.test.ts` checks SDK protocol v1: a contract mock of
+`report_events` (always runs), then, against the real server, update checks with the new parameters,
+segment targeting, crash ingestion and source map upload (each skipped with a message when the
+server build does not have the feature).
 
 Layout: `src/` (TypeScript, consumed directly by Metro; `lib/` is the compiled output for `main`/`types`),
 `src/specs/` (codegen specs), `android/` (library module; `src/oldarch` holds the legacy-architecture
