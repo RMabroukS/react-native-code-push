@@ -477,6 +477,16 @@ public class CodePushNativeModule extends NativeCodePushSpec {
             configMap.putString("clientUniqueId", mClientUniqueId);
             configMap.putString("deploymentKey", mCodePush.getDeploymentKey());
             configMap.putString("serverUrl", mCodePush.getServerUrl());
+            // Device context for segments / crash reports (no identifiers).
+            configMap.putString("platform", "android");
+            configMap.putString("osVersion", android.os.Build.VERSION.RELEASE);
+            configMap.putString("deviceModel", android.os.Build.MODEL);
+            if (mCodePush.getCrashReportingEnabled() != null) {
+                configMap.putBoolean("crashReporting", mCodePush.getCrashReportingEnabled());
+            }
+            if (mCodePush.getCrashSampleRate() != null) {
+                configMap.putDouble("crashSampleRate", mCodePush.getCrashSampleRate());
+            }
 
             // The binary hash may be null in debug builds
             if (mBinaryContentsHash != null) {
@@ -786,6 +796,26 @@ public class CodePushNativeModule extends NativeCodePushSpec {
             mTelemetryManager.saveStatusReportForRetry(statusReport);
         } catch(CodePushUnknownException e) {
             CodePushUtils.log(e);
+        }
+    }
+
+    @Override
+    @ReactMethod(isBlockingSynchronousMethod = true)
+    public String getTelemetryValue(String key) {
+        try {
+            return mCodePush.getTelemetryStore().get(key);
+        } catch (Throwable e) {
+            return "";
+        }
+    }
+
+    @Override
+    @ReactMethod(isBlockingSynchronousMethod = true)
+    public boolean setTelemetryValue(String key, String value) {
+        try {
+            return mCodePush.getTelemetryStore().set(key, value);
+        } catch (Throwable e) {
+            return false;
         }
     }
 

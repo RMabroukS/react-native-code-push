@@ -1,4 +1,6 @@
 #import <objc/runtime.h>
+#import <sys/utsname.h>
+#import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <React/RCTAssert.h>
 #import <React/RCTBridge.h>
@@ -87,6 +89,9 @@ static NSString *const LatestRollbackCountKey = @"count";
     if (self == [CodePush class]) {
         // Use the mainBundle by default.
         bundleResourceBundle = [NSBundle mainBundle];
+        // Native crash marker (no-op in DEBUG or when CodePushCrashReporting is NO). The app usually
+        // touches the class early through [CodePush bundleURL].
+        [CodePushTelemetryStore installCrashHandlerIfEnabled];
     }
 }
 
@@ -824,10 +829,29 @@ RCT_EXPORT_METHOD(downloadUpdate:(NSDictionary*)updatePackage
  * internally only by the CodePush.checkForUpdate method in order to get the
  * app version, as well as the deployment key that was configured in the Info.plist file.
  */
++ (NSDictionary *)configurationWithDeviceContext
+{
+    NSMutableDictionary *configuration = [[[CodePushConfig current] configuration] mutableCopy];
+    // Device context for segments / crash reports (no identifiers).
+    configuration[@"platform"] = @"ios";
+    NSString *osVersion = [[UIDevice currentDevice] systemVersion];
+    if (osVersion) configuration[@"osVersion"] = osVersion;
+    struct utsname systemInfo;
+    if (uname(&systemInfo) == 0) {
+        NSString *model = [NSString stringWithCString:systemInfo.machine encoding:NSUTF8StringEncoding];
+        if (model) configuration[@"deviceModel"] = model;
+    }
+    NSNumber *crashReporting = [CodePushTelemetryStore crashReportingSetting];
+    if (crashReporting) configuration[@"crashReporting"] = crashReporting;
+    NSNumber *crashSampleRate = [CodePushTelemetryStore crashSampleRateSetting];
+    if (crashSampleRate) configuration[@"crashSampleRate"] = crashSampleRate;
+    return configuration;
+}
+
 RCT_EXPORT_METHOD(getConfiguration:(RCTPromiseResolveBlock)resolve
                             reject:(RCTPromiseRejectBlock)reject)
 {
-    NSDictionary *configuration = [[CodePushConfig current] configuration];
+    NSDictionary *configuration = [CodePush configurationWithDeviceContext];
     NSError *error;
     if (isRunningBinaryVersion) {
         // isRunningBinaryVersion will not get set to "YES" if running against the packager.
@@ -1129,6 +1153,17 @@ RCT_EXPORT_METHOD(recordStatusReported:(NSDictionary *)statusReport)
 RCT_EXPORT_METHOD(saveStatusReportForRetry:(NSDictionary *)statusReport)
 {
     [CodePushTelemetryManager saveStatusReportForRetry:statusReport];
+}
+
+RCT_EXPORT_BLOCKING_SYNCHRONOUS_METHOD(getTelemetryValue:(NSString *)key)
+{
+    return [CodePushTelemetryStore storedValueForKey:key];
+}
+
+RCT_EXPORT_BLOCKING_SYNCHRONOUS_METHOD(setTelemetryValue:(NSString *)key
+                                                   value:(NSString *)value)
+{
+    return @([CodePushTelemetryStore storeValue:value forKey:key]);
 }
 
 #pragma mark - RCTFrameUpdateObserver Methods

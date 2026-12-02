@@ -54,6 +54,12 @@ public class CodePush extends BaseReactPackage {
     private CodePushUpdateManager mUpdateManager;
     private CodePushTelemetryManager mTelemetryManager;
     private SettingsManager mSettingsManager;
+    private CodePushTelemetryStore mTelemetryStore;
+
+    // Crash reporting (CodePushCrashReporting / CodePushCrashSampleRate string resources).
+    // null = not configured natively (JS decides; the default is on).
+    private static Boolean sCrashReportingEnabled = null;
+    private static Double sCrashSampleRate = null;
 
     // Config properties.
     private String mDeploymentKey;
@@ -101,6 +107,25 @@ public class CodePush extends BaseReactPackage {
 
         String serverUrlFromStrings = getCustomPropertyFromStringsIfExist("ServerUrl");
         if (serverUrlFromStrings != null) mServerUrl = serverUrlFromStrings;
+
+        String crashReportingFromStrings = getCustomPropertyFromStringsIfExist("CrashReporting");
+        if (crashReportingFromStrings != null) {
+            sCrashReportingEnabled = !"false".equalsIgnoreCase(crashReportingFromStrings.trim());
+        }
+        String crashSampleRateFromStrings = getCustomPropertyFromStringsIfExist("CrashSampleRate");
+        if (crashSampleRateFromStrings != null) {
+            try {
+                sCrashSampleRate = Double.parseDouble(crashSampleRateFromStrings.trim());
+            } catch (NumberFormatException e) {
+                CodePushUtils.log("Ignoring invalid CodePushCrashSampleRate: " + crashSampleRateFromStrings);
+            }
+        }
+        mTelemetryStore = new CodePushTelemetryStore(mContext);
+        // Native crash marker: off only when crash reporting is explicitly disabled natively, and never
+        // in debug builds (a crash there is a development crash, not a release's).
+        if (!Boolean.FALSE.equals(sCrashReportingEnabled) && !isDebugMode) {
+            mTelemetryStore.installCrashHandler();
+        }
 
         clearDebugCacheIfNeeded((DevSupportManager) null);
         synchronized (CodePush.class) {
@@ -360,6 +385,20 @@ public class CodePush extends BaseReactPackage {
 
     public String getServerUrl() {
         return mServerUrl;
+    }
+
+    /** CodePushCrashReporting from strings.xml: null when not set. */
+    public Boolean getCrashReportingEnabled() {
+        return sCrashReportingEnabled;
+    }
+
+    /** CodePushCrashSampleRate from strings.xml: null when not set. */
+    public Double getCrashSampleRate() {
+        return sCrashSampleRate;
+    }
+
+    CodePushTelemetryStore getTelemetryStore() {
+        return mTelemetryStore;
     }
 
     void initializeUpdateAfterRestart() {

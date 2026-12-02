@@ -41,6 +41,13 @@ export interface Spec extends TurboModule {
   recordStatusReported(statusReport: Object): void;
   saveStatusReportForRetry(statusReport: Object): void;
 
+  // Crash reporting and segments (10.0.0-alpha.2). Small JSON documents kept in files under
+  // <app files>/CodePushTelemetry/<key>.json. Synchronous so that a fatal JS error can be persisted
+  // before the app dies. `key` must match [A-Za-z0-9_-]{1,64}; an empty value deletes the file.
+  // getTelemetryValue returns "" when the file does not exist.
+  getTelemetryValue(key: string): string;
+  setTelemetryValue(key: string, value: string): boolean;
+
   // Test support only (no-op unless the native test configuration flag is set)
   downloadAndReplaceCurrentBundle(remoteBundleUrl: string): void;
 

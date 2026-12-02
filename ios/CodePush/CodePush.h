@@ -187,6 +187,25 @@ failCallback:(void (^)(NSError *err))failCallback;
 
 @end
 
+/*
+ * Crash reporting and segments: small JSON documents in
+ * Application Support/CodePushTelemetry/<key>.json (read and written synchronously from JS), and a
+ * native uncaught-exception marker (nativeCrash.json) written by an NSUncaughtExceptionHandler that
+ * chains the previous handler. Every method swallows its own errors.
+ */
+@interface CodePushTelemetryStore : NSObject
+
++ (NSString *)storedValueForKey:(NSString *)key;
++ (BOOL)storeValue:(NSString *)value forKey:(NSString *)key;
+/// Installs the uncaught exception handler once (no-op in DEBUG builds or when CodePushCrashReporting is NO).
++ (void)installCrashHandlerIfEnabled;
+/// CodePushCrashReporting from Info.plist (nil when not set).
++ (NSNumber *)crashReportingSetting;
+/// CodePushCrashSampleRate from Info.plist (nil when not set).
++ (NSNumber *)crashSampleRateSetting;
+
+@end
+
 @interface CodePushUpdateUtils : NSObject
 
 + (BOOL)copyEntriesInFolder:(NSString *)sourceFolder
