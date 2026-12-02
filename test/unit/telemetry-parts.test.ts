@@ -178,6 +178,19 @@ describe("report queue", () => {
     expect(queue.size()).toBe(3);
   });
 
+  it("drops the lowest priority items first when full", () => {
+    const storage = createMemoryStorage();
+    const queue = new ReportQueue<{ n: number; fatal: boolean }>(storage, { maxItems: 3, priority: (p) => ((p as { fatal: boolean }).fatal ? 1 : 0) });
+    queue.enqueue({ n: 1, fatal: true });
+    queue.enqueue({ n: 2, fatal: false });
+    queue.enqueue({ n: 3, fatal: true });
+    queue.enqueue({ n: 4, fatal: false }); // drops 2
+    queue.enqueue({ n: 5, fatal: true }); // drops 4
+    expect(queue.items().map((i) => i.payload.n)).toEqual([1, 3, 5]);
+    queue.enqueue({ n: 6, fatal: true }); // all fatal: drops the oldest
+    expect(queue.items().map((i) => i.payload.n)).toEqual([3, 5, 6]);
+  });
+
   it("backs off exponentially on retryable failures and stops the flush", async () => {
     const { queue, advance } = makeQueue({ baseBackoffMs: 1000, maxBackoffMs: 10_000 });
     queue.enqueue({ n: 1 });

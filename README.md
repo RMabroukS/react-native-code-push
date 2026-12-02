@@ -333,7 +333,8 @@ The SDK reports to the configured CodePush server (`POST <serverUrl>/v0.1/public
   rollbacks) and your own: `codePush.addBreadcrumb("Opened checkout")`,
   `codePush.addBreadcrumb("Home -> Cart", "navigation")`.
 
-Reports are queued on disk (at most 50 sessions and 20 errors, oldest dropped) and sent a few seconds
+Reports are queued on disk (at most 50 sessions and 20 errors; when full, non-fatal errors are
+dropped before fatal ones, oldest first) and sent a few seconds
 after start and when the app goes to the background, in requests of at most 20 sessions / 10 errors /
 60 KB. A failed send is retried at a later launch or background with exponential backoff; a `429` is
 retried after its `Retry-After`; a `400`/`413` answer drops the items. At most 10 distinct non-fatal

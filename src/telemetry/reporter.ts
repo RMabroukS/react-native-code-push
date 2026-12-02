@@ -34,7 +34,7 @@ export const LIMITS = {
   maxStackFrames: 50,
   maxName: 200,
   maxMessage: 1000,
-  /** Queue caps (protocol recommendation: 50 sessions, 20 errors, drop the oldest). */
+  /** Queue caps (protocol recommendation: 50 sessions, 20 errors, drop the oldest; we drop non-fatal errors first). */
   maxQueuedSessions: 50,
   maxQueuedErrors: 20,
   /** Non-fatal errors recorded per session (duplicates are counted once). Server: 30 errors/hour. */
@@ -165,7 +165,13 @@ export class CrashReporter {
     );
     this.errors = new ReportQueue<ErrorEvent>(
       this.storage,
-      { maxItems: LIMITS.maxQueuedErrors, maxItemBytes: 24 * 1024, ...deps.queueOptions },
+      {
+        maxItems: LIMITS.maxQueuedErrors,
+        maxItemBytes: 24 * 1024,
+        // A full queue drops non-fatal errors before fatal ones (oldest first).
+        priority: (e) => ((e as ErrorEvent).fatal ? 1 : 0),
+        ...deps.queueOptions,
+      },
       this.now,
       this.random,
       StorageKeys.queue,

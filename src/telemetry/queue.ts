@@ -31,6 +31,11 @@ export interface QueueOptions {
   baseBackoffMs: number;
   /** Upper bound of the retry delay (ms). */
   maxBackoffMs: number;
+  /**
+   * Priority of an item when the queue is full: items with the lowest priority are dropped first
+   * (oldest first among equals). Default: all equal (drop the oldest).
+   */
+  priority?: (payload: unknown) => number;
 }
 
 export const DEFAULT_QUEUE_OPTIONS: QueueOptions = {
@@ -108,7 +113,7 @@ export class ReportQueue<T = unknown> {
       const now = this.now();
       const items = this.prune(this.items(), now);
       items.push({ id: `${now.toString(36)}-${(this.seq++).toString(36)}-${Math.floor(this.random() * 1e9).toString(36)}`, createdAt: now, attempts: 0, nextAttemptAt: 0, payload });
-      while (items.length > this.options.maxItems) items.shift();
+      while (items.length > this.options.maxItems) this.evictOne(items);
       return writeJson(this.storage, this.key, items);
     } catch {
       return false;
@@ -186,6 +191,24 @@ export class ReportQueue<T = unknown> {
       })
       .filter((i) => i.attempts < this.options.maxAttempts);
     writeJson(this.storage, this.key, items.length ? items : null);
+  }
+
+  private evictOne(items: QueuedItem<T>[]): void {
+    const priority = this.options.priority;
+    if (!priority) {
+      items.shift();
+      return;
+    }
+    let victim = 0;
+    let lowest = Infinity;
+    items.forEach((item, index) => {
+      const p = priority(item.payload);
+      if (p < lowest) {
+        lowest = p;
+        victim = index;
+      }
+    });
+    items.splice(victim, 1);
   }
 
   private prune(items: QueuedItem<T>[], now: number): QueuedItem<T>[] {

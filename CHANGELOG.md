@@ -16,7 +16,7 @@ parameters; `report_events` failures only keep reports queued).
   release builds), native crash markers (Android uncaught exception handler, iOS
   `NSUncaughtExceptionHandler`, both chaining) and `AbnormalExit` for a session that ended in the
   foreground without a clean exit; breadcrumbs (`addBreadcrumb`, plus CodePush events). Disk queue
-  (50 sessions / 20 errors), batches (20 / 10 / 60 KB, one deployment key each), exponential backoff,
+  (50 sessions / 20 errors, non-fatal errors evicted first), batches (20 / 10 / 60 KB, one deployment key each), exponential backoff,
   `Retry-After` on 429, drop on 400/413, 10 non-fatal errors per session.
 - Configuration: `codePush({ crashReporting, sampleRate })`, `startCrashReporting({ enabled,
   sampleRate })`; native keys `CodePushCrashReporting` and `CodePushCrashSampleRate` (Info.plist /
