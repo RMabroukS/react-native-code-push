@@ -1,0 +1,22 @@
+{
+  "extends": "@react-native/typescript-config",
+  "compilerOptions": {
+    "paths": {
+      "@rmabrouks/react-native-code-push": [
+        "../src/index"
+      ]
+    },
+    "types": [
+      "react-native"
+    ]
+  },
+  "include": [
+    "App.tsx",
+    "index.js",
+    "*.ts"
+  ],
+  "exclude": [
+    "**/node_modules",
+    "**/Pods"
+  ]
+}

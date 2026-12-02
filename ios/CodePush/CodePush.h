@@ -57,6 +57,13 @@
 + (void)setDeploymentKey:(NSString *)deploymentKey;
 
 /*
+ * This method allows setting the CodePush server URL at runtime, in addition
+ * to setting it via the Info.plist file's CodePushServerURL setting. Call it
+ * before React Native starts (e.g. in application:didFinishLaunchingWithOptions:).
+ */
++ (void)setServerURL:(NSString *)serverURL;
+
+/*
  * This method checks to see whether a specific package hash
  * has previously failed installation.
  */

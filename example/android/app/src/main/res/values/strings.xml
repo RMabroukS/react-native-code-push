@@ -1,0 +1,6 @@
+<resources>
+    <string name="app_name">CodePush Example</string>
+    <!-- Written by `npm run codepush:configure` (example/codepush.env). -->
+    <string moduleConfig="true" name="CodePushServerUrl">http://10.0.2.2:3001</string>
+    <string moduleConfig="true" name="CodePushDeploymentKey">YOUR_ANDROID_DEPLOYMENT_KEY</string>
+</resources>

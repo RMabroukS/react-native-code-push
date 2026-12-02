@@ -45,9 +45,8 @@ static NSString * const PublicKeyKey = @"publicKey";
         [userDefaults synchronize];
     }
 
-    if (!serverURL) {
-        serverURL = @"https://codepush.appcenter.ms/";
-    }
+    // No default server (the Microsoft App Center default was removed): set CodePushServerURL in
+    // Info.plist or call [CodePush setServerURL:] / CodePushConfig.current.serverURL before use.
 
     _configDictionary = [NSMutableDictionary dictionary];
 

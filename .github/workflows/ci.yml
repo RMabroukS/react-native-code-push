@@ -1,0 +1,136 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  js:
+    name: Lint, typecheck, unit tests, build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - run: npm run codegen:check
+      - name: Package contents
+        run: npm pack --dry-run
+
+  java-compile:
+    name: Android Java sources (javac + stubs, both architectures)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - run: npm ci --ignore-scripts
+      - name: javac check
+        run: |
+          ANDROID_JAR="$(ls -d "$ANDROID_HOME"/platforms/android-*/android.jar | sort -V | tail -1)" scripts/dev/java-compile-check.sh
+
+  integration:
+    name: Integration test against codepush-console server
+    runs-on: ubuntu-latest
+    # Needs read access to the (private) server repository.
+    env:
+      CONSOLE_TOKEN: ${{ secrets.CODEPUSH_CONSOLE_TOKEN }}
+    services:
+      redis:
+        image: redis:7
+        ports: ["6379:6379"]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Skip without access to the server repository
+        if: env.CONSOLE_TOKEN == ''
+        run: echo "CODEPUSH_CONSOLE_TOKEN is not set; skipping." && exit 0
+      - uses: actions/checkout@v4
+        if: env.CONSOLE_TOKEN != ''
+        with:
+          repository: RMabroukS/codepush-console
+          token: ${{ secrets.CODEPUSH_CONSOLE_TOKEN }}
+          path: codepush-console
+      - uses: pnpm/action-setup@v4
+        if: env.CONSOLE_TOKEN != ''
+        with:
+          package_json_file: codepush-console/package.json
+      - uses: actions/setup-node@v4
+        if: env.CONSOLE_TOKEN != ''
+        with:
+          node-version: 22
+      - name: Build the server
+        if: env.CONSOLE_TOKEN != ''
+        working-directory: codepush-console
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm --filter @cpc/server build
+      - run: npm ci --ignore-scripts
+        if: env.CONSOLE_TOKEN != ''
+      - name: Integration tests
+        if: env.CONSOLE_TOKEN != ''
+        env:
+          CODEPUSH_SERVER_DIR: ${{ github.workspace }}/codepush-console/apps/server
+          REDIS_HOST: 127.0.0.1
+          REDIS_PORT: "6379"
+          REDIS_TLS: "false"
+        run: npm run test:integration
+
+  android-example:
+    name: Android example (assembleRelease, New Architecture)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - run: npm ci --ignore-scripts
+      - run: npm ci
+        working-directory: example
+      - name: Gradle build
+        working-directory: example/android
+        run: ./gradlew assembleRelease --no-daemon --stacktrace
+
+  ios-example:
+    name: iOS example (pod install + xcodebuild, New Architecture)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm ci
+        working-directory: example
+      - name: Pods
+        working-directory: example/ios
+        run: pod install
+      - name: Build (simulator, Release)
+        working-directory: example/ios
+        run: |
+          xcodebuild -workspace CodePushExample.xcworkspace -scheme CodePushExample -configuration Release \
+            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO build

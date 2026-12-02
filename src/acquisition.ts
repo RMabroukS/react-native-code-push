@@ -1,0 +1,265 @@
+/**
+ * Minimal acquisition client for code-push-server (replaces the `code-push` npm package's
+ * AcquisitionManager). It speaks the same protocol as code-push 4.x:
+ *
+ *   GET  {serverUrl}/v0.1/public/codepush/update_check?deployment_key=&app_version=&package_hash=&is_companion=&label=&client_unique_id=
+ *        -> 200 { "update_info": { "is_available", "download_url", "package_hash", "label",
+ *                                  "target_binary_range", "is_mandatory", "package_size",
+ *                                  "description", "update_app_version", "should_run_binary_version" } }
+ *   POST {serverUrl}/v0.1/public/codepush/report_status/deploy
+ *        { app_version, deployment_key, client_unique_id?, label?, status?,
+ *          previous_label_or_app_version?, previous_deployment_key? }
+ *   POST {serverUrl}/v0.1/public/codepush/report_status/download
+ *        { client_unique_id, deployment_key, label }
+ *
+ * Field names were checked against the CodePush Console server
+ * (apps/server/script/routes/acquisition.ts), which also accepts the camelCase forms.
+ */
+import { DeploymentStatus } from "./constants";
+import { PLUGIN_NAME, PLUGIN_VERSION } from "./version";
+
+export const PUBLIC_PREFIX = "v0.1/public/codepush/";
+
+export interface AcquisitionConfig {
+  serverUrl: string;
+  deploymentKey: string;
+  appVersion: string;
+  clientUniqueId?: string;
+  /** Sent as is_companion: ask the server to ignore the binary version. */
+  ignoreAppVersion?: boolean;
+}
+
+export interface AcquisitionOptions {
+  /** fetch implementation (defaults to the global fetch). */
+  fetch?: typeof fetch;
+  /** Request timeout in ms (default 30000; 0 disables the timeout). */
+  timeoutMs?: number;
+}
+
+/** The package fields sent with an update check. */
+export interface QueryPackage {
+  appVersion: string;
+  packageHash?: string;
+  label?: string;
+}
+
+/** An update offered by the server (before the download/install mixins are added). */
+export interface RemotePackageInfo {
+  deploymentKey: string;
+  description: string;
+  label: string;
+  appVersion: string;
+  isMandatory: boolean;
+  packageHash: string;
+  packageSize: number;
+  downloadUrl: string;
+}
+
+/** Returned when the latest release targets a different binary version. */
+export interface BinaryVersionMismatch {
+  updateAppVersion: true;
+  appVersion: string;
+}
+
+export type UpdateCheckResult = RemotePackageInfo | BinaryVersionMismatch | null;
+
+export class CodePushHttpError extends Error {
+  readonly statusCode: number;
+  constructor(message: string, statusCode: number) {
+    super(message);
+    this.name = "CodePushHttpError";
+    this.statusCode = statusCode;
+  }
+}
+
+export class CodePushDeployStatusError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "CodePushDeployStatusError";
+  }
+}
+
+export class CodePushPackageError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "CodePushPackageError";
+  }
+}
+
+interface UpdateInfoResponse {
+  is_available?: boolean;
+  update_app_version?: boolean;
+  should_run_binary_version?: boolean;
+  download_url?: string;
+  package_hash?: string;
+  label?: string;
+  target_binary_range?: string;
+  app_version?: string;
+  is_mandatory?: boolean;
+  package_size?: number;
+  description?: string;
+}
+
+export function queryStringify(params: Record<string, unknown>): string {
+  return Object.keys(params)
+    .filter((key) => params[key] !== null && params[key] !== undefined)
+    .map((key) => `${encodeURIComponent(key)}=${encodeURIComponent(String(params[key]))}`)
+    .join("&");
+}
+
+export class AcquisitionClient {
+  private readonly serverUrl: string;
+  private readonly deploymentKey: string;
+  private readonly appVersion: string;
+  private readonly clientUniqueId?: string;
+  private readonly ignoreAppVersion?: boolean;
+  private readonly fetchImpl: typeof fetch;
+  private readonly timeoutMs: number;
+
+  constructor(config: AcquisitionConfig, options: AcquisitionOptions = {}) {
+    if (!config.serverUrl) {
+      throw new Error(
+        "CodePush server URL is not configured. Set CodePushServerURL in Info.plist (iOS) or the " +
+          "CodePushServerUrl string resource (Android).",
+      );
+    }
+    this.serverUrl = config.serverUrl.endsWith("/") ? config.serverUrl : `${config.serverUrl}/`;
+    this.deploymentKey = config.deploymentKey;
+    this.appVersion = config.appVersion;
+    this.clientUniqueId = config.clientUniqueId;
+    this.ignoreAppVersion = config.ignoreAppVersion;
+    const globalFetch: typeof fetch | undefined = typeof fetch === "function" ? fetch : undefined;
+    const fetchImpl = options.fetch ?? globalFetch;
+    if (!fetchImpl) {
+      throw new Error("No fetch implementation available.");
+    }
+    this.fetchImpl = fetchImpl;
+    this.timeoutMs = options.timeoutMs ?? 30000;
+  }
+
+  /** Asks the server whether there is an update for the given (currently running) package. */
+  async queryUpdateWithCurrentPackage(currentPackage: QueryPackage): Promise<UpdateCheckResult> {
+    if (!currentPackage || !currentPackage.appVersion) {
+      throw new CodePushPackageError("Calling common acquisition SDK with incorrect package");
+    }
+
+    const query = queryStringify({
+      deployment_key: this.deploymentKey,
+      app_version: currentPackage.appVersion,
+      package_hash: currentPackage.packageHash,
+      is_companion: this.ignoreAppVersion,
+      label: currentPackage.label,
+      client_unique_id: this.clientUniqueId,
+    });
+    const url = `${this.serverUrl}${PUBLIC_PREFIX}update_check?${query}`;
+    const body = await this.request("GET", url);
+
+    let updateInfo: UpdateInfoResponse | undefined;
+    try {
+      updateInfo = (JSON.parse(body) as { update_info?: UpdateInfoResponse }).update_info;
+    } catch {
+      throw new CodePushHttpError(`Invalid update check response from ${url}: ${body.slice(0, 200)}`, 200);
+    }
+
+    if (!updateInfo) {
+      return null;
+    } else if (updateInfo.update_app_version) {
+      return { updateAppVersion: true, appVersion: updateInfo.target_binary_range ?? updateInfo.app_version ?? "" };
+    } else if (!updateInfo.is_available) {
+      return null;
+    }
+
+    return {
+      deploymentKey: this.deploymentKey,
+      description: updateInfo.description ?? "",
+      label: updateInfo.label ?? "",
+      appVersion: updateInfo.target_binary_range ?? updateInfo.app_version ?? currentPackage.appVersion,
+      isMandatory: !!updateInfo.is_mandatory,
+      packageHash: updateInfo.package_hash ?? "",
+      packageSize: updateInfo.package_size ?? 0,
+      downloadUrl: updateInfo.download_url ?? "",
+    };
+  }
+
+  /**
+   * Reports an install (status = DeploymentSucceeded/DeploymentFailed for a CodePush package) or a
+   * binary update (deployedPackage = null).
+   */
+  async reportStatusDeploy(
+    deployedPackage?: { label: string; appVersion: string } | null,
+    status?: DeploymentStatus | string | null,
+    previousLabelOrAppVersion?: string | null,
+    previousDeploymentKey?: string | null,
+  ): Promise<void> {
+    const body: Record<string, unknown> = {
+      app_version: this.appVersion,
+      deployment_key: this.deploymentKey,
+    };
+    if (this.clientUniqueId) {
+      body.client_unique_id = this.clientUniqueId;
+    }
+    if (deployedPackage) {
+      body.label = deployedPackage.label;
+      body.app_version = deployedPackage.appVersion;
+      if (status !== DeploymentStatus.SUCCEEDED && status !== DeploymentStatus.FAILED) {
+        throw new CodePushDeployStatusError(status ? `Unrecognized status "${status}".` : "Missing status argument.");
+      }
+      body.status = status;
+    }
+    if (previousLabelOrAppVersion) {
+      body.previous_label_or_app_version = previousLabelOrAppVersion;
+    }
+    if (previousDeploymentKey) {
+      body.previous_deployment_key = previousDeploymentKey;
+    }
+
+    await this.request("POST", `${this.serverUrl}${PUBLIC_PREFIX}report_status/deploy`, body);
+  }
+
+  /** Reports that a package was downloaded. */
+  async reportStatusDownload(downloadedPackage: { label: string }): Promise<void> {
+    const body = {
+      client_unique_id: this.clientUniqueId,
+      deployment_key: this.deploymentKey,
+      label: downloadedPackage.label,
+    };
+    await this.request("POST", `${this.serverUrl}${PUBLIC_PREFIX}report_status/download`, body);
+  }
+
+  private async request(method: "GET" | "POST", url: string, body?: Record<string, unknown>): Promise<string> {
+    const headers: Record<string, string> = {
+      Accept: "application/json",
+      "Content-Type": "application/json",
+      "X-CodePush-Plugin-Name": PLUGIN_NAME,
+      "X-CodePush-Plugin-Version": PLUGIN_VERSION,
+      // The server only records metrics in the current format for SDK versions >= 1.5.2-beta.
+      "X-CodePush-SDK-Version": PLUGIN_VERSION,
+    };
+
+    const controller = this.timeoutMs > 0 && typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), this.timeoutMs) : null;
+    let response: Response;
+    try {
+      response = await this.fetchImpl(url, {
+        method,
+        headers,
+        body: body ? JSON.stringify(body) : undefined,
+        signal: controller ? controller.signal : undefined,
+      });
+    } catch (error) {
+      const reason = controller?.signal.aborted ? `timed out after ${this.timeoutMs} ms` : String((error as Error)?.message ?? error);
+      throw new CodePushHttpError(
+        `Couldn't send request to ${url} (${reason}). Please check your internet connection and the CodePush server URL.`,
+        0,
+      );
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+
+    const text = await response.text();
+    if (response.status < 200 || response.status >= 300) {
+      throw new CodePushHttpError(`${response.status}: ${text}`, response.status);
+    }
+    return text;
+  }
+}

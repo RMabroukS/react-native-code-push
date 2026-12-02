@@ -1,19 +1,11 @@
-#if __has_include(<React/RCTAssert.h>)
+#import <objc/runtime.h>
+#import <QuartzCore/QuartzCore.h>
 #import <React/RCTAssert.h>
+#import <React/RCTBridge.h>
 #import <React/RCTBridgeModule.h>
 #import <React/RCTConvert.h>
-#import <React/RCTEventDispatcher.h>
-#import <React/RCTRootView.h>
 #import <React/RCTUtils.h>
 #import <React/RCTReloadCommand.h>
-#else // back compatibility for RN version < 0.40
-#import "RCTAssert.h"
-#import "RCTBridgeModule.h"
-#import "RCTConvert.h"
-#import "RCTEventDispatcher.h"
-#import "RCTRootView.h"
-#import "RCTUtils.h"
-#endif
 
 #import "CodePush.h"
 
@@ -36,6 +28,11 @@
     BOOL _allowed;
     BOOL _restartInProgress;
     NSMutableArray *_restartQueue;
+
+    // Download progress is also throttled by time: frame observers (RCTFrameUpdateObserver) are not
+    // driven for native modules in bridgeless mode (New Architecture).
+    BOOL _notifyDownloadProgress;
+    CFTimeInterval _lastProgressEventTime;
 }
 
 RCT_EXPORT_MODULE()
@@ -218,6 +215,11 @@ static NSString *const LatestRollbackCountKey = @"count";
 + (void)setDeploymentKey:(NSString *)deploymentKey
 {
     [CodePushConfig current].deploymentKey = deploymentKey;
+}
+
++ (void)setServerURL:(NSString *)serverURL
+{
+    [CodePushConfig current].serverURL = serverURL;
 }
 
 /*
@@ -537,8 +539,15 @@ static NSString *const LatestRollbackCountKey = @"count";
         // is debugging and therefore, shouldn't be redirected to a local
         // file (since Chrome wouldn't support it). Otherwise, update
         // the current bundle URL to point at the latest update
-        if ([CodePush isUsingTestConfiguration] || ![super.bridge.bundleURL.scheme hasPrefix:@"http"]) {
-            [super.bridge setValue:[CodePush bundleURL] forKey:@"bundleURL"];
+        //
+        // New Architecture (bridgeless): RCTHost re-reads the bundle URL from its provider on
+        // reload, i.e. from the app delegate's bundleURL(), which must return [CodePush bundleURL]
+        // in release builds, so only the legacy bridge needs its bundleURL replaced here.
+        // (object_getClass is used because messages to the RCTBridgeProxy NSProxy are forwarded.)
+        RCTBridge *bridge = super.bridge;
+        BOOL isBridgeProxy = bridge != nil && [NSStringFromClass(object_getClass(bridge)) isEqualToString:@"RCTBridgeProxy"];
+        if (bridge && !isBridgeProxy && ([CodePush isUsingTestConfiguration] || ![bridge.bundleURL.scheme hasPrefix:@"http"])) {
+            [bridge setValue:[CodePush bundleURL] forKey:@"bundleURL"];
         }
 
         RCTTriggerReloadCommandListeners(@"react-native-code-push: Restart");
@@ -708,8 +717,8 @@ static NSString *const LatestRollbackCountKey = @"count";
  */
 RCT_EXPORT_METHOD(downloadUpdate:(NSDictionary*)updatePackage
                   notifyProgress:(BOOL)notifyProgress
-                        resolver:(RCTPromiseResolveBlock)resolve
-                        rejecter:(RCTPromiseRejectBlock)reject)
+                         resolve:(RCTPromiseResolveBlock)resolve
+                          reject:(RCTPromiseRejectBlock)reject)
 {
     NSDictionary *mutableUpdatePackage = [updatePackage mutableCopy];
     NSURL *binaryBundleURL = [CodePush binaryBundleURL];
@@ -718,6 +727,8 @@ RCT_EXPORT_METHOD(downloadUpdate:(NSDictionary*)updatePackage
                                 forKey:BinaryBundleDateKey];
     }
 
+    _notifyDownloadProgress = notifyProgress;
+    _lastProgressEventTime = 0;
     if (notifyProgress) {
         // Set up and unpause the frame observer so that it can emit
         // progress events every frame if the progress is updated.
@@ -744,7 +755,17 @@ RCT_EXPORT_METHOD(downloadUpdate:(NSDictionary*)updatePackage
             if (expectedContentLength == receivedContentLength) {
                 _didUpdateProgress = NO;
                 self.paused = YES;
-                [self dispatchDownloadProgressEvent];
+                if (_notifyDownloadProgress) {
+                    [self dispatchDownloadProgressEvent];
+                }
+            } else if (_notifyDownloadProgress) {
+                // Time-based throttle (~10 events/s), works with and without the bridge.
+                CFTimeInterval now = CACurrentMediaTime();
+                if (now - _lastProgressEventTime >= 0.1) {
+                    _lastProgressEventTime = now;
+                    _didUpdateProgress = NO;
+                    [self dispatchDownloadProgressEvent];
+                }
             }
         }
         // The download completed
@@ -804,7 +825,7 @@ RCT_EXPORT_METHOD(downloadUpdate:(NSDictionary*)updatePackage
  * app version, as well as the deployment key that was configured in the Info.plist file.
  */
 RCT_EXPORT_METHOD(getConfiguration:(RCTPromiseResolveBlock)resolve
-                          rejecter:(RCTPromiseRejectBlock)reject)
+                            reject:(RCTPromiseRejectBlock)reject)
 {
     NSDictionary *configuration = [[CodePushConfig current] configuration];
     NSError *error;
@@ -837,10 +858,11 @@ RCT_EXPORT_METHOD(getConfiguration:(RCTPromiseResolveBlock)resolve
 /*
  * This method is the native side of the CodePush.getUpdateMetadata method.
  */
-RCT_EXPORT_METHOD(getUpdateMetadata:(CodePushUpdateState)updateState
-                           resolver:(RCTPromiseResolveBlock)resolve
-                           rejecter:(RCTPromiseRejectBlock)reject)
+RCT_EXPORT_METHOD(getUpdateMetadata:(double)updateStateValue
+                            resolve:(RCTPromiseResolveBlock)resolve
+                             reject:(RCTPromiseRejectBlock)reject)
 {
+    CodePushUpdateState updateState = (CodePushUpdateState)updateStateValue;
     NSError *error;
     NSMutableDictionary *package = [[CodePushPackage getCurrentPackage:&error] mutableCopy];
 
@@ -886,11 +908,13 @@ RCT_EXPORT_METHOD(getUpdateMetadata:(CodePushUpdateState)updateState
  * This method is the native side of the LocalPackage.install method.
  */
 RCT_EXPORT_METHOD(installUpdate:(NSDictionary*)updatePackage
-                    installMode:(CodePushInstallMode)installMode
-      minimumBackgroundDuration:(int)minimumBackgroundDuration
-                       resolver:(RCTPromiseResolveBlock)resolve
-                       rejecter:(RCTPromiseRejectBlock)reject)
+                    installMode:(double)installModeValue
+      minimumBackgroundDuration:(double)minimumBackgroundDurationValue
+                        resolve:(RCTPromiseResolveBlock)resolve
+                         reject:(RCTPromiseRejectBlock)reject)
 {
+    CodePushInstallMode installMode = (CodePushInstallMode)installModeValue;
+    int minimumBackgroundDuration = (int)minimumBackgroundDurationValue;
     NSError *error;
     [CodePushPackage installPackage:updatePackage
                 removePendingUpdate:[[self class] isPendingUpdate:nil]
@@ -956,7 +980,7 @@ RCT_EXPORT_METHOD(setLatestRollbackInfo:(NSString *)packageHash
 
 
 RCT_EXPORT_METHOD(getLatestRollbackInfo:(RCTPromiseResolveBlock)resolve
-                  rejecter:(RCTPromiseRejectBlock)reject)
+                    reject:(RCTPromiseRejectBlock)reject)
 {
     NSDictionary *latestRollbackInfo = [[self class] getLatestRollbackInfo];
     resolve(latestRollbackInfo);
@@ -968,7 +992,7 @@ RCT_EXPORT_METHOD(getLatestRollbackInfo:(RCTPromiseResolveBlock)resolve
  */
 RCT_EXPORT_METHOD(isFirstRun:(NSString *)packageHash
                      resolve:(RCTPromiseResolveBlock)resolve
-                    rejecter:(RCTPromiseRejectBlock)reject)
+                      reject:(RCTPromiseRejectBlock)reject)
 {
     NSError *error;
     BOOL isFirstRun = _isFirstRunAfterUpdate
@@ -983,14 +1007,14 @@ RCT_EXPORT_METHOD(isFirstRun:(NSString *)packageHash
  * This method is the native side of the CodePush.notifyApplicationReady() method.
  */
 RCT_EXPORT_METHOD(notifyApplicationReady:(RCTPromiseResolveBlock)resolve
-                                rejecter:(RCTPromiseRejectBlock)reject)
+                                  reject:(RCTPromiseRejectBlock)reject)
 {
     [CodePush removePendingUpdate];
     resolve(nil);
 }
 
 RCT_EXPORT_METHOD(allow:(RCTPromiseResolveBlock)resolve
-                    rejecter:(RCTPromiseRejectBlock)reject)
+                      reject:(RCTPromiseRejectBlock)reject)
 {
     CPLog(@"Re-allowing restarts.");
     _allowed = YES;
@@ -1006,14 +1030,14 @@ RCT_EXPORT_METHOD(allow:(RCTPromiseResolveBlock)resolve
 }
 
 RCT_EXPORT_METHOD(clearPendingRestart:(RCTPromiseResolveBlock)resolve
-                    rejecter:(RCTPromiseRejectBlock)reject)
+                      reject:(RCTPromiseRejectBlock)reject)
 {
     [_restartQueue removeAllObjects];
     resolve(nil);
 }
 
 RCT_EXPORT_METHOD(disallow:(RCTPromiseResolveBlock)resolve
-                    rejecter:(RCTPromiseRejectBlock)reject)
+                      reject:(RCTPromiseRejectBlock)reject)
 {
     CPLog(@"Disallowing restarts.");
     _allowed = NO;
@@ -1025,7 +1049,7 @@ RCT_EXPORT_METHOD(disallow:(RCTPromiseResolveBlock)resolve
  */
 RCT_EXPORT_METHOD(restartApp:(BOOL)onlyIfUpdateIsPending
                      resolve:(RCTPromiseResolveBlock)resolve
-                    rejecter:(RCTPromiseRejectBlock)reject)
+                      reject:(RCTPromiseRejectBlock)reject)
 {
     [self restartAppInternal:onlyIfUpdateIsPending];
     resolve(nil);
@@ -1062,7 +1086,7 @@ RCT_EXPORT_METHOD(downloadAndReplaceCurrentBundle:(NSString *)remoteBundleUrl)
  * or an update failed) and return its details (version label, status).
  */
 RCT_EXPORT_METHOD(getNewStatusReport:(RCTPromiseResolveBlock)resolve
-                            rejecter:(RCTPromiseRejectBlock)reject)
+                              reject:(RCTPromiseRejectBlock)reject)
 {
     if (needToReportRollback) {
         needToReportRollback = NO;
