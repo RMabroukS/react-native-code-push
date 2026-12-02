@@ -177,7 +177,7 @@ describe("report queue", () => {
     advance(750);
     send.mockClear();
     await queue.flush(send, 10);
-    expect(send.mock.calls[0][0]).toContainEqual({ n: 1 });
+    expect((send.mock.calls[0] as unknown[])[0]).toContainEqual({ n: 1 });
     expect(queue.items().find((i) => i.payload.n === 1)!.attempts).toBe(2);
   });
 
