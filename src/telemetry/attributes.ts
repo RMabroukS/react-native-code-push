@@ -8,11 +8,28 @@ import { readJson, StorageKeys, writeJson, type TelemetryStorage } from "./stora
 export type AttributeValue = string | number | boolean;
 export type Attributes = Record<string, AttributeValue>;
 
+/** Limits of SDK protocol v1 (update check parameter `attrs`). */
 export const ATTRIBUTE_LIMITS = {
   maxAttributes: 20,
-  keyPattern: /^[A-Za-z][A-Za-z0-9_.-]{0,31}$/,
-  maxValueLength: 64,
+  keyPattern: /^[A-Za-z][A-Za-z0-9_.-]{0,39}$/,
+  maxValueLength: 200,
+  /** Length of the JSON text (before URL encoding); the server ignores a longer `attrs`. */
+  maxJsonLength: 2048,
 };
+
+/** Built-in segment properties: not allowed as custom attribute names. */
+export const RESERVED_ATTRIBUTE_KEYS = [
+  "appVersion",
+  "label",
+  "platform",
+  "deviceModel",
+  "country",
+  "locale",
+  "clientUniqueId",
+  "osVersion",
+  "sdkVersion",
+  "bucket",
+];
 
 export class AttributeStore {
   private cache?: Attributes;
@@ -48,7 +65,13 @@ export class AttributeStore {
         log(`setAttributes: more than ${ATTRIBUTE_LIMITS.maxAttributes} attributes; "${key}" ignored.`);
         continue;
       }
+      const previous = next[key];
       next[key] = normalized;
+      if (JSON.stringify(next).length > ATTRIBUTE_LIMITS.maxJsonLength) {
+        if (previous === undefined) delete next[key];
+        else next[key] = previous;
+        log(`setAttributes: the attributes would exceed ${ATTRIBUTE_LIMITS.maxJsonLength} characters as JSON; "${key}" ignored.`);
+      }
     }
     this.cache = next;
     writeJson(this.storage, StorageKeys.attributes, Object.keys(next).length ? next : null);
@@ -63,7 +86,11 @@ export class AttributeStore {
 
 function normalize(key: string, value: unknown, quiet = false): AttributeValue | undefined {
   if (!ATTRIBUTE_LIMITS.keyPattern.test(key)) {
-    if (!quiet) log(`setAttributes: invalid key "${key}" (letters, digits, _ . -; 1-32 characters, starting with a letter).`);
+    if (!quiet) log(`setAttributes: invalid key "${key}" (letters, digits, _ . -; 1-40 characters, starting with a letter).`);
+    return undefined;
+  }
+  if (RESERVED_ATTRIBUTE_KEYS.includes(key)) {
+    if (!quiet) log(`setAttributes: "${key}" is a built-in property and cannot be set.`);
     return undefined;
   }
   if (typeof value === "boolean") return value;
@@ -91,7 +118,17 @@ function validateAll(stored: unknown, quiet: boolean): Attributes {
   for (const [key, value] of Object.entries(stored as Record<string, unknown>)) {
     if (Object.keys(out).length >= ATTRIBUTE_LIMITS.maxAttributes) break;
     const v = normalize(key, value, quiet);
-    if (v !== undefined) out[key] = v;
+    if (v === undefined) continue;
+    out[key] = v;
+    if (JSON.stringify(out).length > ATTRIBUTE_LIMITS.maxJsonLength) delete out[key];
   }
   return out;
+}
+
+/** The `attrs` update-check parameter (JSON text), or undefined when there are no attributes. */
+export function encodeAttributes(attributes: Attributes): string | undefined {
+  const keys = Object.keys(attributes);
+  if (!keys.length) return undefined;
+  const json = JSON.stringify(attributes);
+  return json.length <= ATTRIBUTE_LIMITS.maxJsonLength ? json : undefined;
 }

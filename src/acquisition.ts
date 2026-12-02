@@ -14,6 +14,15 @@
  *
  * Field names were checked against the CodePush Console server
  * (apps/server/script/routes/acquisition.ts), which also accepts the camelCase forms.
+ *
+ * SDK protocol v1 (CodePush Console Phase 2 wave 3, docs/phase-2.md "SDK protocol v1"), all
+ * optional and additive (servers that do not know them ignore them):
+ *
+ *   update_check gains  segment_protocol=1, platform, os_version, device_model, country, locale,
+ *                       attrs (JSON text of the custom segment attributes)
+ *   POST {serverUrl}/v0.1/public/codepush/report_events
+ *        { protocol: 1, deployment_key, client_unique_id, app_version, label, platform, os_version,
+ *          device_model, sdk_version, sessions: [...], errors: [...] }   -> 202
  */
 import { DeploymentStatus } from "./constants";
 import { PLUGIN_NAME, PLUGIN_VERSION } from "./version";
@@ -27,6 +36,30 @@ export interface AcquisitionConfig {
   clientUniqueId?: string;
   /** Sent as is_companion: ask the server to ignore the binary version. */
   ignoreAppVersion?: boolean;
+  /** Device attributes for segment targeting (SDK protocol v1). Omitted fields are not sent. */
+  deviceContext?: DeviceContext;
+}
+
+/** Update-check parameters of SDK protocol v1 (no device identifiers). */
+export interface DeviceContext {
+  platform?: string;
+  osVersion?: string;
+  deviceModel?: string;
+  /** ISO 3166-1 alpha-2 region of the device's locale settings. */
+  country?: string;
+  /** BCP 47 locale tag. */
+  locale?: string;
+  /** JSON text of the custom attributes (codePush.setAttributes). */
+  attrs?: string;
+}
+
+export const SEGMENT_PROTOCOL_VERSION = 1;
+export const EVENTS_PROTOCOL_VERSION = 1;
+
+/** Result of POST report_events: HTTP status (0 = network error / timeout) and Retry-After. */
+export interface ReportEventsResult {
+  status: number;
+  retryAfterMs?: number;
 }
 
 export interface AcquisitionOptions {
@@ -107,12 +140,28 @@ export function queryStringify(params: Record<string, unknown>): string {
     .join("&");
 }
 
+/** Update-check query parameters for the device context (only the fields that are set). */
+export function deviceContextParams(context?: DeviceContext): Record<string, unknown> {
+  if (!context) return {};
+  const nonEmpty = (v?: string) => (typeof v === "string" && v.length > 0 ? v : undefined);
+  return {
+    segment_protocol: SEGMENT_PROTOCOL_VERSION,
+    platform: nonEmpty(context.platform),
+    os_version: nonEmpty(context.osVersion),
+    device_model: nonEmpty(context.deviceModel),
+    country: context.country && /^[A-Za-z]{2}$/.test(context.country) ? context.country.toUpperCase() : undefined,
+    locale: nonEmpty(context.locale),
+    attrs: nonEmpty(context.attrs),
+  };
+}
+
 export class AcquisitionClient {
   private readonly serverUrl: string;
   private readonly deploymentKey: string;
   private readonly appVersion: string;
   private readonly clientUniqueId?: string;
   private readonly ignoreAppVersion?: boolean;
+  private readonly deviceContext?: DeviceContext;
   private readonly fetchImpl: typeof fetch;
   private readonly timeoutMs: number;
 
@@ -128,6 +177,7 @@ export class AcquisitionClient {
     this.appVersion = config.appVersion;
     this.clientUniqueId = config.clientUniqueId;
     this.ignoreAppVersion = config.ignoreAppVersion;
+    this.deviceContext = config.deviceContext;
     const globalFetch: typeof fetch | undefined = typeof fetch === "function" ? fetch : undefined;
     const fetchImpl = options.fetch ?? globalFetch;
     if (!fetchImpl) {
@@ -150,6 +200,7 @@ export class AcquisitionClient {
       is_companion: this.ignoreAppVersion,
       label: currentPackage.label,
       client_unique_id: this.clientUniqueId,
+      ...deviceContextParams(this.deviceContext),
     });
     const url = `${this.serverUrl}${PUBLIC_PREFIX}update_check?${query}`;
     const body = await this.request("GET", url);
@@ -226,8 +277,41 @@ export class AcquisitionClient {
     await this.request("POST", `${this.serverUrl}${PUBLIC_PREFIX}report_status/download`, body);
   }
 
-  private async request(method: "GET" | "POST", url: string, body?: Record<string, unknown>): Promise<string> {
-    const headers: Record<string, string> = {
+  /**
+   * Sends a batch of sessions/errors (SDK protocol v1). Never throws: returns the HTTP status (0 for
+   * a network error or timeout) and the Retry-After delay of a 429.
+   */
+  async reportEvents(body: Record<string, unknown>): Promise<ReportEventsResult> {
+    const url = `${this.serverUrl}${PUBLIC_PREFIX}report_events`;
+    const controller = this.timeoutMs > 0 && typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), this.timeoutMs) : null;
+    try {
+      const response = await this.fetchImpl(url, {
+        method: "POST",
+        headers: this.headers(),
+        body: JSON.stringify(body),
+        signal: controller ? controller.signal : undefined,
+      });
+      let retryAfterMs: number | undefined;
+      const retryAfter = response.headers?.get?.("Retry-After");
+      if (retryAfter && /^\d+$/.test(retryAfter.trim())) {
+        retryAfterMs = Number(retryAfter.trim()) * 1000;
+      }
+      try {
+        await response.text();
+      } catch {
+        // body is not needed
+      }
+      return { status: response.status, retryAfterMs };
+    } catch {
+      return { status: 0 };
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  private headers(): Record<string, string> {
+    return {
       Accept: "application/json",
       "Content-Type": "application/json",
       "X-CodePush-Plugin-Name": PLUGIN_NAME,
@@ -235,6 +319,10 @@ export class AcquisitionClient {
       // The server only records metrics in the current format for SDK versions >= 1.5.2-beta.
       "X-CodePush-SDK-Version": PLUGIN_VERSION,
     };
+  }
+
+  private async request(method: "GET" | "POST", url: string, body?: Record<string, unknown>): Promise<string> {
+    const headers = this.headers();
 
     const controller = this.timeoutMs > 0 && typeof AbortController !== "undefined" ? new AbortController() : null;
     const timer = controller ? setTimeout(() => controller.abort(), this.timeoutMs) : null;

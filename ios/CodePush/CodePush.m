@@ -841,6 +841,15 @@ RCT_EXPORT_METHOD(downloadUpdate:(NSDictionary*)updatePackage
         NSString *model = [NSString stringWithCString:systemInfo.machine encoding:NSUTF8StringEncoding];
         if (model) configuration[@"deviceModel"] = model;
     }
+    NSLocale *locale = [NSLocale currentLocale];
+    NSString *localeIdentifier = [locale localeIdentifier];
+    if (localeIdentifier) {
+        // "en_US@calendar=gregorian" -> "en-US"
+        NSString *base = [[localeIdentifier componentsSeparatedByString:@"@"] firstObject];
+        configuration[@"locale"] = [base stringByReplacingOccurrencesOfString:@"_" withString:@"-"];
+    }
+    NSString *country = [locale objectForKey:NSLocaleCountryCode];
+    if ([country isKindOfClass:[NSString class]] && country.length == 2) configuration[@"country"] = country;
     NSNumber *crashReporting = [CodePushTelemetryStore crashReportingSetting];
     if (crashReporting) configuration[@"crashReporting"] = crashReporting;
     NSNumber *crashSampleRate = [CodePushTelemetryStore crashSampleRateSetting];
@@ -1157,7 +1166,40 @@ RCT_EXPORT_METHOD(saveStatusReportForRetry:(NSDictionary *)statusReport)
 
 RCT_EXPORT_BLOCKING_SYNCHRONOUS_METHOD(getTelemetryValue:(NSString *)key)
 {
+    if ([key isEqualToString:@"runningPackage"]) {
+        return [CodePush runningPackageJSON];
+    }
     return [CodePushTelemetryStore storedValueForKey:key];
+}
+
+// Read-only telemetry key "runningPackage": the package whose JS runs now (same rule as
+// getUpdateMetadata(RUNNING)). Synchronous so that a crash during JS startup has its label.
++ (NSString *)runningPackageJSON
+{
+    @try {
+        NSDictionary *running = nil;
+        if (!isRunningBinaryVersion) {
+            NSError *error;
+            NSDictionary *current = [CodePushPackage getCurrentPackage:&error];
+            if (current && !error) {
+                BOOL pending = [[self class] isPendingUpdate:[current objectForKey:PackageHashKey]];
+                running = pending ? [CodePushPackage getPreviousPackage:&error] : current;
+            }
+        }
+        NSString *label = [running objectForKey:@"label"];
+        NSString *hash = [running objectForKey:PackageHashKey];
+        NSString *deploymentKey = [running objectForKey:@"deploymentKey"];
+        NSDictionary *result = @{
+            @"appVersion": [[CodePushConfig current] appVersion] ?: @"",
+            @"label": [label isKindOfClass:[NSString class]] ? label : @"",
+            @"packageHash": [hash isKindOfClass:[NSString class]] ? hash : @"",
+            @"deploymentKey": [deploymentKey isKindOfClass:[NSString class]] ? deploymentKey : @"",
+        };
+        NSData *json = [NSJSONSerialization dataWithJSONObject:result options:0 error:nil];
+        return json ? [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding] : @"";
+    } @catch (NSException *e) {
+        return @"";
+    }
 }
 
 RCT_EXPORT_BLOCKING_SYNCHRONOUS_METHOD(setTelemetryValue:(NSString *)key

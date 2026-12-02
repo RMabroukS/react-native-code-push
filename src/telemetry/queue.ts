@@ -141,11 +141,11 @@ export class ReportQueue<T = unknown> {
         }
         const ids = new Set(batch.map((b) => b.id));
         if (outcome.ok || !outcome.retry) {
-          this.remove(ids);
+          this.ack(ids);
           if (outcome.ok) delivered += batch.length;
           continue;
         }
-        this.reschedule(ids, outcome.retryAfterMs);
+        this.retry(ids, outcome.retryAfterMs);
         break; // the server or network is unhappy: stop for now.
       }
     } catch {
@@ -168,12 +168,14 @@ export class ReportQueue<T = unknown> {
     writeJson(this.storage, this.key, null);
   }
 
-  private remove(ids: Set<string>): void {
+  /** Removes delivered (or permanently rejected) items. */
+  ack(ids: Set<string>): void {
     const rest = this.items().filter((i) => !ids.has(i.id));
     writeJson(this.storage, this.key, rest.length ? rest : null);
   }
 
-  private reschedule(ids: Set<string>, retryAfterMs?: number): void {
+  /** Counts a failed attempt for these items and schedules their next attempt (backoff / Retry-After). */
+  retry(ids: Set<string>, retryAfterMs?: number): void {
     const now = this.now();
     const items = this.items()
       .map((i) => {

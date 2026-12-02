@@ -2,7 +2,13 @@ import * as React from "react";
 import { AppState, Platform } from "react-native";
 import hoistStatics from "hoist-non-react-statics";
 
-import { AcquisitionClient, type AcquisitionConfig, type QueryPackage, type RemotePackageInfo } from "./acquisition";
+import {
+  AcquisitionClient,
+  type AcquisitionConfig,
+  type QueryPackage,
+  type RemotePackageInfo,
+  type ReportEventsResult,
+} from "./acquisition";
 import { Alert, type DialogButton } from "./AlertAdapter";
 import {
   CheckFrequency,
@@ -16,8 +22,11 @@ import {
 import log from "./logging";
 import { getNativeCodePush, hasNativeCodePush, setNativeCodePush, type NativeCodePush } from "./native";
 import createPackageMixins from "./packageMixins";
+import { Telemetry, type AttributeValue, type Attributes } from "./telemetry";
+import { PLUGIN_VERSION } from "./version";
 import type {
   CodePushOptions,
+  CrashReportingOptions,
   DownloadProgressCallback,
   HandleBinaryVersionMismatchCallback,
   LocalPackage,
@@ -35,21 +44,51 @@ export interface AcquisitionSdkLike {
   queryUpdateWithCurrentPackage(queryPackage: QueryPackage): ReturnType<AcquisitionClient["queryUpdateWithCurrentPackage"]>;
   reportStatusDeploy: AcquisitionClient["reportStatusDeploy"];
   reportStatusDownload: AcquisitionClient["reportStatusDownload"];
+  /** SDK protocol v1 device reports (optional for replacement clients). */
+  reportEvents?: AcquisitionClient["reportEvents"];
 }
 export type AcquisitionSdkConstructor = new (config: AcquisitionConfig) => AcquisitionSdkLike;
 
 let AcquisitionSdk: AcquisitionSdkConstructor = AcquisitionClient;
 let testConfig: NativeConfiguration | undefined;
 
-const PackageMixins = createPackageMixins(getNativeCodePush);
+// Segments (custom attributes) and crash/session reporting. One instance per JS runtime.
+const telemetry = new Telemetry({
+  getNative: () => (hasNativeCodePush() ? getNativeCodePush() : null),
+  getConfiguration: () => getConfiguration(),
+  send: async (config: NativeConfiguration, body: Record<string, unknown>): Promise<ReportEventsResult> => {
+    const sdk = createSdk(config);
+    if (typeof sdk.reportEvents === "function") {
+      return sdk.reportEvents(body);
+    }
+    return new AcquisitionClient(acquisitionConfig(config)).reportEvents(body);
+  },
+  sdkVersion: PLUGIN_VERSION,
+});
 
-function createSdk(config: NativeConfiguration & { deploymentKey?: string }): AcquisitionSdkLike {
-  return new AcquisitionSdk({
+const PackageMixins = createPackageMixins(getNativeCodePush, {
+  event: (message) => telemetry.event(message),
+  beforeRestart: () => telemetry.beforeRestart(),
+});
+
+function acquisitionConfig(config: NativeConfiguration & { deploymentKey?: string }): AcquisitionConfig {
+  let deviceContext: AcquisitionConfig["deviceContext"];
+  try {
+    deviceContext = telemetry.deviceContext(config);
+  } catch {
+    deviceContext = undefined;
+  }
+  return {
     serverUrl: config.serverUrl ?? "",
     deploymentKey: config.deploymentKey ?? "",
     appVersion: config.appVersion,
     clientUniqueId: config.clientUniqueId,
-  });
+    deviceContext,
+  };
+}
+
+function createSdk(config: NativeConfiguration & { deploymentKey?: string }): AcquisitionSdkLike {
+  return new AcquisitionSdk(acquisitionConfig(config));
 }
 
 async function checkForUpdate(
@@ -97,6 +136,7 @@ async function checkForUpdate(
     }
   }
 
+  telemetry.event("Checking for update");
   const update = await sdk.queryUpdateWithCurrentPackage(queryPackage);
 
   /*
@@ -187,10 +227,18 @@ const notifyApplicationReady = (() => {
 })();
 
 async function notifyApplicationReadyInternal(): Promise<StatusReport | void> {
+  // Apps that do not use the codePush() HOC get crash reporting with the default settings here.
+  startCrashReporting();
   const NativeCodePush = getNativeCodePush();
   await NativeCodePush.notifyApplicationReady();
+  telemetry.event("notifyAppReady");
   const statusReport = (await NativeCodePush.getNewStatusReport()) as StatusReport | null | "";
   if (statusReport) {
+    if (statusReport.package && statusReport.status === DeploymentStatus.FAILED) {
+      telemetry.event(`Rolled back ${statusReport.package.label}`);
+    } else if (statusReport.package) {
+      telemetry.event(`Running ${statusReport.package.label} (first run)`);
+    }
     void tryReportStatus(statusReport); // Don't wait for this to complete.
     return statusReport;
   }
@@ -341,7 +389,38 @@ function setUpTestDependencies(
 }
 
 async function restartApp(onlyIfUpdateIsPending = false): Promise<void> {
+  telemetry.beforeRestart();
   getNativeCodePush().restartApp(onlyIfUpdateIsPending);
+}
+
+/**
+ * Starts crash and session reporting (once per JS runtime; release builds only). Called by the
+ * codePush() HOC with its options and by notifyAppReady()/sync() with the defaults; call it
+ * yourself at the top of index.js to also catch errors thrown before the root component mounts.
+ */
+function startCrashReporting(options: CrashReportingOptions = {}): void {
+  telemetry.startCrashReporting(options);
+}
+
+/**
+ * Sets custom segment attributes (persisted on the device, sent with every update check).
+ * `null` removes a key. Returns the resulting attributes.
+ */
+function setAttributes(attributes: Record<string, AttributeValue | null | undefined>): Attributes {
+  return telemetry.setAttributes(attributes);
+}
+
+function getAttributes(): Attributes {
+  return telemetry.getAttributes();
+}
+
+function clearAttributes(): void {
+  telemetry.clearAttributes();
+}
+
+/** Adds an app breadcrumb (sent with the next error report; do not put personal data in it). */
+function addBreadcrumb(message: string, category?: string): void {
+  telemetry.addBreadcrumb(message, category);
 }
 
 function allowRestart(): Promise<void> {
@@ -441,7 +520,7 @@ async function syncInternal(
     ...options,
   };
 
-  const statusCallback: SyncStatusChangedCallback =
+  const userStatusCallback: SyncStatusChangedCallback =
     typeof syncStatusChangeCallback === "function"
       ? syncStatusChangeCallback
       : (syncStatus) => {
@@ -482,6 +561,10 @@ async function syncInternal(
               break;
           }
         };
+  const statusCallback: SyncStatusChangedCallback = (syncStatus) => {
+    telemetry.event(`sync: ${SyncStatus[syncStatus] ?? syncStatus}`);
+    userStatusCallback(syncStatus);
+  };
 
   try {
     await CodePush.notifyApplicationReady();
@@ -601,6 +684,9 @@ function codePushify<C extends AnyComponent>(RootComponent: C): C;
 function codePushify<C extends AnyComponent>(options: CodePushOptions | C = {}): C | ((RootComponent: C) => C) {
   const decorator = (RootComponent: C): C => {
     const syncOptions = (typeof options === "function" ? {} : options) as CodePushOptions;
+    if (hasNativeCodePush()) {
+      startCrashReporting({ enabled: syncOptions.crashReporting, sampleRate: syncOptions.sampleRate });
+    }
 
     class CodePushComponent extends React.Component<Record<string, unknown>> {
       private rootComponentRef = React.createRef<CodePushAwareComponent>();
@@ -686,6 +772,14 @@ const CodePush = Object.assign(codePushify, {
   notifyApplicationReady,
   restartApp,
   setUpTestDependencies,
+  startCrashReporting,
+  setAttributes,
+  setSegmentAttributes: setAttributes,
+  getAttributes,
+  clearAttributes,
+  addBreadcrumb,
+  /** @internal Tests and diagnostics. */
+  _telemetry: telemetry,
   sync,
   disallowRestart,
   allowRestart,

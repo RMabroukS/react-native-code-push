@@ -106,6 +106,15 @@ export class FakeNativeCodePush implements Spec {
     this.savedForRetry.push(statusReport as Record<string, unknown>);
   }
   getTelemetryValue(key: string): string {
+    if (key === "runningPackage") {
+      const running = this.currentPackage && this.pendingHash === this.currentPackage.packageHash ? this.previousPackage : this.currentPackage;
+      return JSON.stringify({
+        appVersion: this.config.appVersion ?? "",
+        label: running?.label ?? "",
+        packageHash: running?.packageHash ?? "",
+        deploymentKey: (running?.deploymentKey as string) ?? "",
+      });
+    }
     return this.telemetryFiles[key] ?? "";
   }
   setTelemetryValue(key: string, value: string): boolean {

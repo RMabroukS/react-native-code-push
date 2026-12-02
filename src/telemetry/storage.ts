@@ -18,9 +18,14 @@ export interface TelemetryStorage {
 /** Keys used by the SDK (file names on the device). */
 export const StorageKeys = {
   attributes: "attributes",
+  /** Queued errors. */
   queue: "reportQueue",
+  /** Queued session starts. */
+  sessionQueue: "sessionQueue",
+  /** The running session (read at the next launch). */
   session: "session",
-  sessionCounts: "sessionCounts",
+  /** Read-only, computed natively: the package running now. */
+  runningPackage: "runningPackage",
   /** Written by the native uncaught-exception handlers (Android/iOS). */
   nativeCrash: "nativeCrash",
 } as const;

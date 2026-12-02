@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { AttributeStore, ATTRIBUTE_LIMITS } from "../../src/telemetry/attributes";
+import { AttributeStore, ATTRIBUTE_LIMITS, encodeAttributes } from "../../src/telemetry/attributes";
 import { BreadcrumbBuffer, MAX_BREADCRUMBS } from "../../src/telemetry/breadcrumbs";
 import {
   installGlobalErrorHandler,
@@ -73,6 +73,8 @@ describe("attributes", () => {
     const result = store.set({
       ok: "yes",
       "1bad": "x",
+      platform: "ios", // built-in property
+      [`k${"x".repeat(40)}`]: "too long key",
       "with space": "x",
       long: "x".repeat(ATTRIBUTE_LIMITS.maxValueLength + 1),
       obj: { a: 1 } as any,
@@ -95,6 +97,18 @@ describe("attributes", () => {
     log.mockRestore();
   });
 
+  it("keeps the JSON form within 2048 characters", () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const store = new AttributeStore(createMemoryStorage());
+    for (let i = 0; i < 12; i++) store.set({ [`key${i}`]: "v".repeat(200) });
+    const json = JSON.stringify(store.get());
+    expect(json.length).toBeLessThanOrEqual(ATTRIBUTE_LIMITS.maxJsonLength);
+    expect(Object.keys(store.get()).length).toBe(9); // 9 * ~210 chars fit, the 10th does not
+    expect(encodeAttributes(store.get())).toBe(json);
+    expect(encodeAttributes({})).toBeUndefined();
+    log.mockRestore();
+  });
+
   it("ignores a tampered stored document", () => {
     const store = new AttributeStore(createMemoryStorage({ attributes: JSON.stringify({ good: 1, "bad key": 2, arr: [1] }) }));
     expect(store.get()).toEqual({ good: 1 });
@@ -105,25 +119,28 @@ describe("breadcrumbs", () => {
   it("is a ring buffer of the newest entries", () => {
     let t = 0;
     const b = new BreadcrumbBuffer(MAX_BREADCRUMBS, () => ++t);
-    for (let i = 0; i < MAX_BREADCRUMBS + 5; i++) b.add("app", `m${i}`);
+    for (let i = 0; i < MAX_BREADCRUMBS + 5; i++) b.add(`m${i}`);
     const list = b.list();
     expect(list).toHaveLength(MAX_BREADCRUMBS);
     expect(list[0].message).toBe("m5");
     expect(list[list.length - 1].message).toBe(`m${MAX_BREADCRUMBS + 4}`);
   });
 
-  it("truncates and sanitizes", () => {
-    const b = new BreadcrumbBuffer();
-    b.add("x".repeat(100), "y".repeat(1000), { a: "s", n: 1, ok: true, obj: { no: 1 }, f: () => 1 } as any);
-    const [crumb] = b.list();
-    expect(crumb.category).toHaveLength(32);
-    expect(crumb.message).toHaveLength(200);
-    expect(crumb.data).toEqual({ a: "s", n: 1, ok: true });
+  it("truncates to the protocol limits and uses ISO times", () => {
+    const b = new BreadcrumbBuffer(MAX_BREADCRUMBS, () => Date.UTC(2026, 11, 2, 9, 0, 0));
+    b.add("y".repeat(1000), "x".repeat(100));
+    b.add("plain");
+    const [crumb, plain] = b.list();
+    expect(crumb.category).toHaveLength(50);
+    expect(crumb.message).toHaveLength(300);
+    expect(crumb.time).toBe("2026-12-02T09:00:00.000Z");
+    expect(plain.category).toBe("app");
   });
 
   it("restores only valid entries", () => {
     const b = new BreadcrumbBuffer(3);
-    b.restore([{ message: "a" }, null, 5, { message: "b" }, { message: "c" }, { message: "d" }]);
+    const t = "2026-12-02T09:00:00.000Z";
+    b.restore([{ message: "a", time: t }, null, 5, { message: "x" }, { message: "b", time: t }, { message: "c", time: t }, { message: "d", time: t }]);
     expect(b.list().map((c) => c.message)).toEqual(["b", "c", "d"]);
     b.restore("nope");
     expect(b.list()).toHaveLength(3);
