@@ -1,11 +1,14 @@
 {
   "name": "@rmabrouks/react-native-code-push",
-  "version": "10.0.0-alpha.1",
+  "version": "10.0.0-alpha.2",
   "description": "React Native CodePush client (maintained fork of microsoft/react-native-code-push) for self-hosted code-push-server, with New Architecture support",
   "main": "lib/index.js",
   "types": "lib/index.d.ts",
   "react-native": "src/index.ts",
   "source": "src/index.ts",
+  "bin": {
+    "codepush-sourcemap": "scripts/codepush-sourcemap.js"
+  },
   "files": [
     "src",
     "lib",
@@ -17,6 +20,7 @@
     "ios/PrivacyInfo.xcprivacy",
     "scripts/generateBundledResourcesHash.js",
     "scripts/getFilesInFolder.js",
+    "scripts/codepush-sourcemap.js",
     "CodePush.podspec",
     "react-native.config.js",
     "README.md",
