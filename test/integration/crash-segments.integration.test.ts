@@ -345,6 +345,21 @@ describe.skipIf(!SERVER_DIR)("against the CodePush Console server: SDK protocol 
     expect(summary.status, summary.text).toBe(200);
     expect(summary.json.sessions).toBeGreaterThanOrEqual(2);
     expect(summary.json.crashedSessions).toBeGreaterThanOrEqual(1);
+
+    // Launch 2 ended while in the foreground (no clean exit): launch 3 reports it as a native AbnormalExit.
+    CodePush = await loadCodePush(native);
+    CodePush.startCrashReporting();
+    await CodePush._telemetry.reporter.ready();
+    expect(CodePush._telemetry.reporter.queued().errors.map((e) => e.name)).toEqual(["AbnormalExit"]);
+    await CodePush._telemetry.reporter.flush();
+    CodePush._telemetry.reporter.stop();
+    let abnormal: any;
+    for (let i = 0; i < 30 && !abnormal; i++) {
+      await new Promise((r) => setTimeout(r, 200));
+      const issues = await api("GET", `/apps/${APP_NAME}/crashes/issues?deployment=Staging&status=all&kind=native`);
+      abnormal = issues.json.issues.find((x: any) => x.name === "AbnormalExit");
+    }
+    expect(abnormal).toMatchObject({ kind: "native", fatal: true });
   });
 
   it("codepush-sourcemap upload stores a map for the release", async (ctx) => {
