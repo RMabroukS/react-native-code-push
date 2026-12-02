@@ -20,7 +20,8 @@ parameters; `report_events` failures only keep reports queued).
   `Retry-After` on 429, drop on 400/413, 10 non-fatal errors per session.
 - Configuration: `codePush({ crashReporting, sampleRate })`, `startCrashReporting({ enabled,
   sampleRate })`; native keys `CodePushCrashReporting` and `CodePushCrashSampleRate` (Info.plist /
-  strings.xml). On by default in release builds, off in development builds; per-device sampling.
+  strings.xml). On by default in release builds, off in development builds; per-device sampling
+  (a rate below 1 is sent as `sample_rate`, so the server scales counts).
 - Native module: synchronous `getTelemetryValue(key)` / `setTelemetryValue(key, value)` (codegen
   spec, Android old-arch stand-in, iOS `RCT_EXPORT_BLOCKING_SYNCHRONOUS_METHOD`) backed by
   `CodePushTelemetry/<key>.json` files; read-only key `runningPackage` (label, hash, deployment key

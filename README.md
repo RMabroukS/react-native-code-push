@@ -357,8 +357,9 @@ codePush.startCrashReporting({ enabled: true, sampleRate: 1 });   // without the
 - Either side set to `false` turns reporting off, and queued reports are deleted. The native key
   also keeps the native exception handler from being installed.
 - The sample is chosen per device (from its install id), so a sampled device sends all its sessions
-  and errors and the crash-free rate stays unbiased; absolute counts on the server are then sampled
-  too. The JS `sampleRate` wins over the native key.
+  and errors and the crash-free rate stays unbiased. The device sends its rate (`sample_rate`) and
+  the server scales session, crash and error counts by `1 / sampleRate`, so absolute numbers stay
+  right too (device counts are the sampled devices). The JS `sampleRate` wins over the native key.
 - Reporting starts when `codePush()` wraps your root component, or at the first `sync()` /
   `notifyAppReady()`. To catch errors thrown while your modules load, call
   `codePush.startCrashReporting()` at the top of `index.js`.

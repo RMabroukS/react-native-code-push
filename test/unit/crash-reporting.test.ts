@@ -469,6 +469,20 @@ describe("settings", () => {
     expect(h.reporter.queued()).toEqual({ sessions: [], errors: [] });
   });
 
+  it("a sampled device sends its sample_rate so the server can scale counts", async () => {
+    const id = Array.from({ length: 100 }, (_, i) => `device-${i}`).find((x) => isSampled(x, 0.5))!;
+    const h = harness({ deps: { getConfiguration: async () => ({ ...config, clientUniqueId: id }) } });
+    h.reporter.start({ enabled: true, sampleRate: 0.5 });
+    await h.reporter.flush();
+    expect(h.sent).toHaveLength(1);
+    expect(h.sent[0].sample_rate).toBe(0.5);
+
+    const full = harness();
+    full.reporter.start({ enabled: true, sampleRate: 1 });
+    await full.reporter.flush();
+    expect(full.sent[0]).not.toHaveProperty("sample_rate");
+  });
+
   it("uuid and trimStack", () => {
     expect(uuid()).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
     expect(trimStack(undefined)).toBeUndefined();

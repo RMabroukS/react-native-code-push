@@ -362,6 +362,30 @@ describe.skipIf(!SERVER_DIR)("against the CodePush Console server: SDK protocol 
     expect(abnormal).toMatchObject({ kind: "native", fatal: true });
   });
 
+  it("a sampled device's sessions are scaled by 1 / sample_rate on the server", async (ctx) => {
+    if (!features.reportEvents) {
+      ctx.skip();
+      return;
+    }
+    const v3 = await release("bundle-v3-sampled", { appVersion: "3.0.0", description: "sampling", isMandatory: false });
+    const { isSampled } = await import("../../src/telemetry/reporter");
+    const id = Array.from({ length: 200 }, (_, i) => `sampled-${i}`).find((x) => isSampled(x, 0.5))!;
+    const native = new FakeNativeCodePush({ appVersion: "3.0.0", clientUniqueId: id, deploymentKey: stagingKey, serverUrl: baseUrl, platform: "android" });
+    native.currentPackage = { packageHash: v3.packageHash, label: v3.label, appVersion: "3.0.0", deploymentKey: stagingKey };
+    const CodePush = await loadCodePush(native);
+    CodePush.startCrashReporting({ enabled: true, sampleRate: 0.5 });
+    await CodePush._telemetry.reporter.ready();
+    await CodePush._telemetry.reporter.flush();
+    expect(CodePush._telemetry.reporter.queued()).toEqual({ sessions: [], errors: [] });
+    CodePush._telemetry.reporter.stop();
+    let summary: any;
+    for (let i = 0; i < 30 && !summary?.sessions; i++) {
+      await new Promise((r) => setTimeout(r, 200));
+      summary = (await api("GET", `/apps/${APP_NAME}/crashes/summary?deployment=Staging&label=${v3.label}&hours=1`)).json;
+    }
+    expect(summary).toMatchObject({ sessions: 2, devices: 1 }); // one session at rate 0.5 counts as 2
+  });
+
   it("codepush-sourcemap upload stores a map for the release", async (ctx) => {
     if (!features.sourceMaps) {
       console.log("[integration] source map routes not in this server build: skipped");

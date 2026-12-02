@@ -486,6 +486,8 @@ export class CrashReporter {
         sessions: [] as unknown[],
         errors: [] as unknown[],
       };
+      // The server scales counts by 1 / sample_rate (protocol v1); 1 is the default and is not sent.
+      if (this.settings.sampleRate < 1) body.sample_rate = this.settings.sampleRate;
       const sentSessions: string[] = [];
       const sentErrors: string[] = [];
       let size = utf8Length(JSON.stringify(body));
