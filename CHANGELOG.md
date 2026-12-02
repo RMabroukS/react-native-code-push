@@ -1,5 +1,44 @@
 # Changelog
 
+## 10.0.0-alpha.2 (unreleased)
+
+Device side of CodePush Console Phase 2 wave 3 ("SDK protocol v1": segments and crash reporting).
+Everything is additive: servers without wave 3 keep working (they ignore the new update-check
+parameters; `report_events` failures only keep reports queued).
+
+### Added
+- Segments: `setAttributes(attrs)` (alias `setSegmentAttributes`), `getAttributes()`,
+  `clearAttributes()`. Attributes are persisted on the device and sent with every update check as
+  `attrs` (JSON), together with `segment_protocol=1`, `platform`, `os_version`, `device_model`,
+  `country` and `locale` (locale settings, not geolocation).
+- Crash and session reporting to `POST /v0.1/public/codepush/report_events`: sessions per JS start,
+  JS errors (global `ErrorUtils` handler chaining the previous one; Hermes unhandled rejections in
+  release builds), native crash markers (Android uncaught exception handler, iOS
+  `NSUncaughtExceptionHandler`, both chaining) and `AbnormalExit` for a session that ended in the
+  foreground without a clean exit; breadcrumbs (`addBreadcrumb`, plus CodePush events). Disk queue
+  (50 sessions / 20 errors), batches (20 / 10 / 60 KB, one deployment key each), exponential backoff,
+  `Retry-After` on 429, drop on 400/413, 10 non-fatal errors per session.
+- Configuration: `codePush({ crashReporting, sampleRate })`, `startCrashReporting({ enabled,
+  sampleRate })`; native keys `CodePushCrashReporting` and `CodePushCrashSampleRate` (Info.plist /
+  strings.xml). On by default in release builds, off in development builds; per-device sampling.
+- Native module: synchronous `getTelemetryValue(key)` / `setTelemetryValue(key, value)` (codegen
+  spec, Android old-arch stand-in, iOS `RCT_EXPORT_BLOCKING_SYNCHRONOUS_METHOD`) backed by
+  `CodePushTelemetry/<key>.json` files; read-only key `runningPackage` (label, hash, deployment key
+  of the running package, so a crash during JS startup is attributed to the right release).
+  `getConfiguration()` adds `platform`, `osVersion`, `deviceModel`, `locale`, `country`,
+  `crashReporting`, `crashSampleRate`.
+- `codepush-sourcemap` CLI (`compose` the Metro + Hermes maps, `upload` to
+  `PUT /apps/:app/deployments/:dep/releases/:label/sourcemap`); `--sourcemap` in the example's
+  release script.
+- iOS privacy manifest declares crash data and performance data (not linked, no tracking).
+- TypeScript: `CrashReportingOptions`, `SegmentAttributes`, `SegmentAttributeValue`,
+  `DeviceContext`, `ReportEventsResult`; `CodePushOptions.crashReporting` / `sampleRate`.
+
+### Not verified
+- The native additions were not compiled or run (no Xcode / Android SDK in the environment):
+  telemetry file store, synchronous methods under both architectures, exception handlers, device
+  fields, `runningPackage`. The JS side is covered by unit tests with an in-memory native module.
+
 ## 10.0.0-alpha.1 (unreleased)
 
 First version of the fork of `microsoft/react-native-code-push` 9.0.1 (archived), published as

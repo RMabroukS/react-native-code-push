@@ -14,6 +14,10 @@ This is a maintained fork of [`microsoft/react-native-code-push`](https://github
 - A built-in, dependency-free acquisition client (no `code-push` npm package), written in TypeScript;
   types ship with the package.
 - **Hermes** updates (Hermes bytecode in the standard `CodePush/` zip layout).
+- **Segments**: custom device attributes (`codePush.setAttributes`) and device context sent with
+  update checks, so the server can target a release at a subset of devices.
+- **Crash and session reporting** to your own CodePush server (crash-free sessions, error groups
+  per release, symbolicated with uploaded source maps). On by default, opt-out in JS or natively.
 
 > Package name: `@rmabrouks/react-native-code-push` (placeholder, may change). The iOS pod is still
 > called `CodePush` and the Android package is still `com.microsoft.codepush.react`, so native
@@ -22,6 +26,7 @@ This is a maintained fork of [`microsoft/react-native-code-push`](https://github
 Contents: [Requirements](#requirements) · [Install](#install) · [iOS setup](#ios-setup) ·
 [Android setup](#android-setup) · [Server URL and deployment keys](#server-url-and-deployment-keys) ·
 [Usage](#usage) · [Releasing updates](#releasing-updates) · [Hermes](#hermes) ·
+[Segments](#segments) · [Crash reporting](#crash-reporting) · [Privacy: what is sent](#privacy-what-is-sent) ·
 [Migrating from microsoft/react-native-code-push](#migrating-from-microsoftreact-native-code-push) ·
 [API](#api) · [Development](#development) · [Status and limitations](#status-and-limitations)
 
@@ -98,6 +103,11 @@ mode `RCTHost` asks `bundleURL()` again on every reload, so the method above is 
 <string>https://codepush.example.com</string>
 <key>CodePushDeploymentKey</key>
 <string>YOUR_IOS_DEPLOYMENT_KEY</string>
+<!-- Optional (see "Crash reporting"): -->
+<key>CodePushCrashReporting</key>
+<true/>
+<key>CodePushCrashSampleRate</key>
+<real>1.0</real>
 ```
 
 ## Android setup
@@ -150,6 +160,9 @@ not lost: it is applied on the next cold start, and a log line says so.
 ```xml
 <string moduleConfig="true" name="CodePushServerUrl">https://codepush.example.com</string>
 <string moduleConfig="true" name="CodePushDeploymentKey">YOUR_ANDROID_DEPLOYMENT_KEY</string>
+<!-- Optional (see "Crash reporting"): -->
+<string moduleConfig="true" name="CodePushCrashReporting">true</string>
+<string moduleConfig="true" name="CodePushCrashSampleRate">1.0</string>
 ```
 
 `CodePushDeploymentKey` is required by the autolinked package
@@ -265,6 +278,132 @@ Hermes updates need nothing special on the device:
   start.
 - Bundle with `--minify false` when compiling with Hermes (as React Native's own build does).
 
+## Segments
+
+A CodePush Console server (Phase 2 wave 3 or later) can target a release, or a whole deployment, at
+**segments**: sets of devices defined by rules on device properties. With every update check the SDK
+sends the device context and the custom attributes you set:
+
+```ts
+import codePush from "@rmabrouks/react-native-code-push";
+
+codePush.setAttributes({ plan: "pro", city: "Cairo", beta: true, level: 3 });
+codePush.setAttributes({ city: null });   // removes "city"
+codePush.getAttributes();                 // { plan: "pro", beta: true, level: 3 }
+codePush.clearAttributes();
+```
+
+- Attributes are stored on the device (a small file next to CodePush's other data, no
+  AsyncStorage) and survive restarts; `setAttributes` merges and returns the resulting set.
+  `setSegmentAttributes` is the same function under the name the server documentation uses.
+- Limits (SDK protocol v1): at most 20 attributes; keys match `^[A-Za-z][A-Za-z0-9_.-]{0,39}$` and
+  are not a built-in property (`appVersion`, `label`, `platform`, `osVersion`, `deviceModel`,
+  `country`, `locale`, `sdkVersion`, `clientUniqueId`, `bucket`); values are strings of at most 200
+  characters, finite numbers or booleans; the JSON text of all attributes is at most 2,048
+  characters. Invalid entries are skipped with a log line, never thrown.
+- Set attributes **before** the update check that should use them (for example before `codePush()`
+  mounts, or call `sync()` again after a login). An attribute changes which release the server offers
+  only at the next check.
+- Do not put secrets or personal data in attributes: the server stores the last values per device to
+  estimate segment sizes.
+
+Servers that do not know segments ignore the extra query parameters (an older code-push-server
+includes them in its update-check cache key, which only lowers its cache hit rate).
+
+## Crash reporting
+
+The SDK reports to the configured CodePush server (`POST <serverUrl>/v0.1/public/codepush/report_events`):
+
+- **Sessions**: one per JS start (a cold start, or a JS reload after a CodePush restart), with the
+  running release label, for crash-free session rates per release.
+- **JS errors**: the global error handler (`ErrorUtils`, chained: React Native's own handler still
+  runs) records fatal and non-fatal errors with message, stack, release label, app version and the
+  last 20 breadcrumbs. A fatal error is written to disk synchronously before the app terminates and is
+  sent at the next launch. Unhandled promise rejections are recorded as non-fatal errors on Hermes in
+  release builds (React Native owns the rejection tracker in development; JSC is not supported).
+- **Native crashes**, detected at the next launch (there is no native crash library in the SDK):
+  - an uncaught Java/Kotlin exception (Android) or `NSException` (iOS) leaves a marker with its type,
+    message and native stack (sent as text, not symbolicated);
+  - a session that ended while the app was in the foreground without any of the above, a JS fatal
+    error or a CodePush restart is reported as `AbnormalExit` (a signal crash such as `SIGSEGV`, an
+    out-of-memory or watchdog kill; rarely, the device powering off). Sessions that end in the
+    background (the system or the user killing a backgrounded app) are not crashes. An update applied
+    by a native restart is not counted either, unless that update was rolled back.
+- **Breadcrumbs**: CodePush events (update checks, sync status, downloads, installs, restarts,
+  rollbacks) and your own: `codePush.addBreadcrumb("Opened checkout")`,
+  `codePush.addBreadcrumb("Home -> Cart", "navigation")`.
+
+Reports are queued on disk (at most 50 sessions and 20 errors, oldest dropped) and sent a few seconds
+after start and when the app goes to the background, in requests of at most 20 sessions / 10 errors /
+60 KB. A failed send is retried at a later launch or background with exponential backoff; a `429` is
+retried after its `Retry-After`; a `400`/`413` answer drops the items. At most 10 distinct non-fatal
+errors are recorded per session. Nothing is ever thrown into the app by the reporter.
+
+**Configuration.** Crash reporting is **on by default in release builds** (never in development
+builds) and only talks to your `CodePushServerURL`/`CodePushServerUrl`:
+
+```tsx
+export default codePush({ crashReporting: false })(App);          // off
+export default codePush({ sampleRate: 0.25 })(App);               // 25 % of devices report
+codePush.startCrashReporting({ enabled: true, sampleRate: 1 });   // without the HOC / earlier
+```
+
+| Setting | iOS (Info.plist) | Android (strings.xml) | JS |
+| --- | --- | --- | --- |
+| On/off | `CodePushCrashReporting` (Boolean) | `CodePushCrashReporting` (`true`/`false`) | `crashReporting` option / `startCrashReporting({ enabled })` |
+| Sample rate (0–1) | `CodePushCrashSampleRate` (Number) | `CodePushCrashSampleRate` | `sampleRate` option / `startCrashReporting({ sampleRate })` |
+
+- Either side set to `false` turns reporting off, and queued reports are deleted. The native key
+  also keeps the native exception handler from being installed.
+- The sample is chosen per device (from its install id), so a sampled device sends all its sessions
+  and errors and the crash-free rate stays unbiased; absolute counts on the server are then sampled
+  too. The JS `sampleRate` wins over the native key.
+- Reporting starts when `codePush()` wraps your root component, or at the first `sync()` /
+  `notifyAppReady()`. To catch errors thrown while your modules load, call
+  `codePush.startCrashReporting()` at the top of `index.js`.
+- Using another crash reporter (Sentry, Crashlytics) too is fine: the JS handler chains whichever
+  handler was installed before it, and the native handlers chain the previous handler. Install the
+  other SDK first if you want it to see errors before CodePush does.
+
+### Source maps (symbolicated JS stacks)
+
+Hermes stack traces contain bytecode offsets. Upload the **composed** source map of each release
+(Metro map + Hermes map) so the server can symbolicate:
+
+```sh
+# 1. bundle with a source map, compile with hermesc -output-source-map, then compose:
+npx codepush-sourcemap compose --packager index.android.bundle.packager.map \
+  --hermes index.android.bundle.hbc.map --out index.android.bundle.map
+# 2. upload it for the label you just released:
+CODEPUSH_SERVER_URL=https://codepush.example.com CODEPUSH_ACCESS_KEY=... \
+  npx codepush-sourcemap upload --app MyApp-Android --deployment Production --label v42 \
+  --sourcemap index.android.bundle.map
+```
+
+`compose` runs the app's `react-native/scripts/compose-source-maps.js`; `upload` calls
+`PUT /apps/<app>/deployments/<deployment>/releases/<label>/sourcemap`. The example's
+`scripts/release-codepush.mjs --sourcemap` does all of it for a release. Upload the map of exactly
+the bundle you released, before or right after releasing (errors are grouped by symbolicated frames
+at ingest). Without Hermes, upload the Metro map as is.
+
+## Privacy: what is sent
+
+| Request | Fields | When |
+| --- | --- | --- |
+| Update check (existing) | deployment key, app version, installed label/hash, `client_unique_id` | each check |
+| Update check (new, protocol v1) | `platform`, `os_version`, `device_model`, `country` and `locale` (from the device's language/region **settings**, not location), your `attrs` | each check |
+| Reports (new) | `client_unique_id`, deployment key, app version, label, platform, OS version, device model, SDK version; sessions (random id, start time, label); errors (name, message, stack, label, app version, breadcrumbs, time) | a few seconds after start, on background |
+
+- No identifiers beyond the existing `client_unique_id` (a random install id on Android; the
+  `identifierForVendor` value on iOS, as before) are added. No IP-based location, no advertising id,
+  no user id unless you put one in attributes, error messages or breadcrumbs (don't).
+- Error messages and breadcrumbs are sent as they are: keep personal data (emails, names, tokens) out
+  of thrown error messages and `addBreadcrumb`.
+- Everything goes only to your own server; nothing is sent to Microsoft or any third party. The
+  pod's privacy manifest (`ios/PrivacyInfo.xcprivacy`) declares crash data and performance data
+  (sessions), not linked to the user, not used for tracking, for app functionality. Review your
+  app's App Store privacy answers accordingly.
+
 ## Migrating from microsoft/react-native-code-push
 
 1. `npm uninstall react-native-code-push && npm install @rmabrouks/react-native-code-push`, then
@@ -298,7 +437,10 @@ Behaviour changes:
 `codePush(options?)(Component)` / `codePush(Component)`, `checkForUpdate(deploymentKey?, onBinaryVersionMismatch?)`,
 `sync(options?, onStatus?, onProgress?, onBinaryVersionMismatch?)`, `getUpdateMetadata(updateState?)`,
 `getCurrentPackage()`, `notifyAppReady()`, `restartApp(onlyIfUpdateIsPending?)`, `allowRestart()`,
-`disallowRestart()`, `clearUpdates()`, `getConfiguration()`, and the enums `InstallMode`, `SyncStatus`,
+`disallowRestart()`, `clearUpdates()`, `getConfiguration()`, segments (`setAttributes(attrs)` /
+`setSegmentAttributes`, `getAttributes()`, `clearAttributes()`), crash reporting
+(`startCrashReporting({ enabled?, sampleRate? })`, `addBreadcrumb(message, category?)`, the
+`crashReporting` / `sampleRate` options of `codePush()`), and the enums `InstallMode`, `SyncStatus`,
 `CheckFrequency`, `UpdateState`, `DeploymentStatus`, `DEFAULT_UPDATE_DIALOG`,
 `DEFAULT_ROLLBACK_RETRY_OPTIONS`. Types are in `src/types.ts`. Native APIs (`CodePush.bundleURL`,
 `setDeploymentKey`, `setServerURL`, `overrideAppVersion`, `CodePush.getJSBundleFile`,
@@ -309,7 +451,8 @@ Behaviour changes:
 ```sh
 npm install
 npm run lint && npm run typecheck
-npm test                      # unit tests (acquisition client against a fake server, sync flows, codegen, Metro/Babel)
+npm test                      # unit tests (acquisition client against a fake server, sync flows, segments,
+                              # crash reporting queue/backoff/handlers, source map CLI, codegen, Metro/Babel)
 CODEPUSH_SERVER_DIR=/path/to/codepush-console/apps/server npm run test:integration
 npm run codegen:check         # runs React Native codegen on src/specs into build/codegen
 ANDROID_JAR=$ANDROID_HOME/platforms/android-35/android.jar scripts/dev/java-compile-check.sh
@@ -333,6 +476,10 @@ Architecture glue), `example/` (React Native 0.88 app, see its README).
   includes Android (`assembleRelease`) and iOS (`xcodebuild`) builds of the example app — treat the
   first green run there, and a device test of `restartApp()` in bridgeless mode, as the real check.
 - Code signing (`CodePushPublicKey`) is kept as in the Microsoft version but not exercised.
+- 10.0.0-alpha.2 (segments, crash reporting): the JS side is unit-tested and the protocol was
+  checked against the server; the native additions (telemetry file store, synchronous
+  `getTelemetryValue`/`setTelemetryValue`, exception markers, device fields in `getConfiguration`)
+  were not compiled or run on a device. See CHANGELOG.
 
 ## License
 
