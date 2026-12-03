@@ -1,4 +1,6 @@
 #import <objc/runtime.h>
+#import <sys/utsname.h>
+#import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <React/RCTAssert.h>
 #import <React/RCTBridge.h>
@@ -87,6 +89,9 @@ static NSString *const LatestRollbackCountKey = @"count";
     if (self == [CodePush class]) {
         // Use the mainBundle by default.
         bundleResourceBundle = [NSBundle mainBundle];
+        // Native crash marker (no-op in DEBUG or when CodePushCrashReporting is NO). The app usually
+        // touches the class early through [CodePush bundleURL].
+        [CodePushTelemetryStore installCrashHandlerIfEnabled];
     }
 }
 
@@ -824,10 +829,38 @@ RCT_EXPORT_METHOD(downloadUpdate:(NSDictionary*)updatePackage
  * internally only by the CodePush.checkForUpdate method in order to get the
  * app version, as well as the deployment key that was configured in the Info.plist file.
  */
++ (NSDictionary *)configurationWithDeviceContext
+{
+    NSMutableDictionary *configuration = [[[CodePushConfig current] configuration] mutableCopy];
+    // Device context for segments / crash reports (no identifiers).
+    configuration[@"platform"] = @"ios";
+    NSString *osVersion = [[UIDevice currentDevice] systemVersion];
+    if (osVersion) configuration[@"osVersion"] = osVersion;
+    struct utsname systemInfo;
+    if (uname(&systemInfo) == 0) {
+        NSString *model = [NSString stringWithCString:systemInfo.machine encoding:NSUTF8StringEncoding];
+        if (model) configuration[@"deviceModel"] = model;
+    }
+    NSLocale *locale = [NSLocale currentLocale];
+    NSString *localeIdentifier = [locale localeIdentifier];
+    if (localeIdentifier) {
+        // "en_US@calendar=gregorian" -> "en-US"
+        NSString *base = [[localeIdentifier componentsSeparatedByString:@"@"] firstObject];
+        configuration[@"locale"] = [base stringByReplacingOccurrencesOfString:@"_" withString:@"-"];
+    }
+    NSString *country = [locale objectForKey:NSLocaleCountryCode];
+    if ([country isKindOfClass:[NSString class]] && country.length == 2) configuration[@"country"] = country;
+    NSNumber *crashReporting = [CodePushTelemetryStore crashReportingSetting];
+    if (crashReporting) configuration[@"crashReporting"] = crashReporting;
+    NSNumber *crashSampleRate = [CodePushTelemetryStore crashSampleRateSetting];
+    if (crashSampleRate) configuration[@"crashSampleRate"] = crashSampleRate;
+    return configuration;
+}
+
 RCT_EXPORT_METHOD(getConfiguration:(RCTPromiseResolveBlock)resolve
                             reject:(RCTPromiseRejectBlock)reject)
 {
-    NSDictionary *configuration = [[CodePushConfig current] configuration];
+    NSDictionary *configuration = [CodePush configurationWithDeviceContext];
     NSError *error;
     if (isRunningBinaryVersion) {
         // isRunningBinaryVersion will not get set to "YES" if running against the packager.
@@ -1129,6 +1162,50 @@ RCT_EXPORT_METHOD(recordStatusReported:(NSDictionary *)statusReport)
 RCT_EXPORT_METHOD(saveStatusReportForRetry:(NSDictionary *)statusReport)
 {
     [CodePushTelemetryManager saveStatusReportForRetry:statusReport];
+}
+
+RCT_EXPORT_BLOCKING_SYNCHRONOUS_METHOD(getTelemetryValue:(NSString *)key)
+{
+    if ([key isEqualToString:@"runningPackage"]) {
+        return [CodePush runningPackageJSON];
+    }
+    return [CodePushTelemetryStore storedValueForKey:key];
+}
+
+// Read-only telemetry key "runningPackage": the package whose JS runs now (same rule as
+// getUpdateMetadata(RUNNING)). Synchronous so that a crash during JS startup has its label.
++ (NSString *)runningPackageJSON
+{
+    @try {
+        NSDictionary *running = nil;
+        if (!isRunningBinaryVersion) {
+            NSError *error;
+            NSDictionary *current = [CodePushPackage getCurrentPackage:&error];
+            if (current && !error) {
+                BOOL pending = [[self class] isPendingUpdate:[current objectForKey:PackageHashKey]];
+                running = pending ? [CodePushPackage getPreviousPackage:&error] : current;
+            }
+        }
+        NSString *label = [running objectForKey:@"label"];
+        NSString *hash = [running objectForKey:PackageHashKey];
+        NSString *deploymentKey = [running objectForKey:@"deploymentKey"];
+        NSDictionary *result = @{
+            @"appVersion": [[CodePushConfig current] appVersion] ?: @"",
+            @"label": [label isKindOfClass:[NSString class]] ? label : @"",
+            @"packageHash": [hash isKindOfClass:[NSString class]] ? hash : @"",
+            @"deploymentKey": [deploymentKey isKindOfClass:[NSString class]] ? deploymentKey : @"",
+        };
+        NSData *json = [NSJSONSerialization dataWithJSONObject:result options:0 error:nil];
+        return json ? [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding] : @"";
+    } @catch (NSException *e) {
+        return @"";
+    }
+}
+
+RCT_EXPORT_BLOCKING_SYNCHRONOUS_METHOD(setTelemetryValue:(NSString *)key
+                                                   value:(NSString *)value)
+{
+    return @([CodePushTelemetryStore storeValue:value forKey:key]);
 }
 
 #pragma mark - RCTFrameUpdateObserver Methods

@@ -7,11 +7,13 @@
  *   2. Hermes (when enabled) -> hermesc -emit-binary -O; the bytecode replaces the bundle (same file name)
  *   3. zip the CodePush/ folder (standard CodePush layout)
  *   4. POST /apps/<app>/deployments/<deployment>/release  (multipart: package + packageInfo)
+ *   5. with --sourcemap: compose the Metro and Hermes source maps and upload the result for the new
+ *      label (PUT .../releases/<label>/sourcemap) so crash reports are symbolicated
  *
  * Usage:
  *   node scripts/release-codepush.mjs --platform android [--deployment Staging] [--app NAME]
  *        [--description "text"] [--mandatory] [--target-binary-version 1.0] [--rollout 50]
- *        [--no-hermes] [--dry-run]
+ *        [--no-hermes] [--sourcemap] [--dry-run]
  *
  * Env (or example/codepush.env): CODEPUSH_SERVER_URL, CODEPUSH_ACCESS_KEY,
  * CODEPUSH_ANDROID_APP / CODEPUSH_IOS_APP.
@@ -22,7 +24,11 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import yazl from 'yazl';
+import { createRequire } from 'node:module';
 import { exampleDir, loadEnv } from './env.mjs';
+
+const require = createRequire(import.meta.url);
+const sourcemapCli = require('../../scripts/codepush-sourcemap.js');
 
 const env = loadEnv();
 
@@ -40,6 +46,7 @@ function parseArgs(argv) {
     else if (a === '--rollout') args.rollout = Number(next());
     else if (a === '--no-hermes') args.hermes = false;
     else if (a === '--dry-run') args.dryRun = true;
+    else if (a === '--sourcemap') args.sourcemap = true;
     else if (a === '--entry-file') args.entryFile = next();
     else throw new Error(`Unknown argument: ${a}`);
   }
@@ -133,7 +140,10 @@ async function main() {
     '--bundle-output', path.join(codePushDir, bundleName),
     '--assets-dest', codePushDir,
     ...(useHermes ? ['--minify', 'false'] : []),
+    // Source maps stay outside CodePush/ (they are not part of the update).
+    ...(args.sourcemap ? ['--sourcemap-output', path.join(outDir, `${bundleName}.packager.map`)] : []),
   ]);
+  let sourceMapPath = args.sourcemap ? path.join(outDir, `${bundleName}.packager.map`) : null;
 
   // 2. Hermes bytecode (same file name: the app loads it like a JS bundle)
   if (useHermes) {
@@ -142,8 +152,19 @@ async function main() {
       throw new Error('Hermes is enabled but hermesc was not found (install dependencies first, or pass --no-hermes).');
     }
     const bundlePath = path.join(codePushDir, bundleName);
-    run(hermesc, ['-emit-binary', '-O', '-w', '-out', `${bundlePath}.hbc`, bundlePath]);
+    run(hermesc, ['-emit-binary', '-O', '-w', ...(args.sourcemap ? ['-output-source-map'] : []), '-out', `${bundlePath}.hbc`, bundlePath]);
     fs.renameSync(`${bundlePath}.hbc`, bundlePath);
+    if (args.sourcemap) {
+      // hermesc writes <out>.map; compose it with the Metro map (columns become bytecode offsets).
+      const hermesMap = path.join(outDir, `${bundleName}.hbc.map`);
+      fs.renameSync(`${bundlePath}.hbc.map`, hermesMap);
+      sourceMapPath = sourcemapCli.compose({
+        packager: sourceMapPath,
+        hermes: hermesMap,
+        out: path.join(outDir, `${bundleName}.map`),
+        cwd: exampleDir,
+      });
+    }
   }
 
   // 3. Zip (CodePush/... layout)
@@ -183,6 +204,19 @@ async function main() {
   }
   const released = JSON.parse(text).package;
   console.log(`Released ${released.label} to ${app}/${args.deployment} (appVersion ${released.appVersion}, hash ${released.packageHash})`);
+
+  // 5. Source map for crash symbolication
+  if (sourceMapPath) {
+    const uploaded = await sourcemapCli.upload({
+      server: serverUrl,
+      accessKey,
+      app,
+      deployment: args.deployment,
+      label: released.label,
+      sourcemap: sourceMapPath,
+    });
+    console.log(`Uploaded the source map of ${released.label}${uploaded ? ` (${uploaded.sources} sources)` : ''}`);
+  }
 }
 
 main().catch(e => {

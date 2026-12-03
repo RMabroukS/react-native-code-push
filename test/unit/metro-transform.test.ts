@@ -59,6 +59,8 @@ describe("codegen specs", () => {
         "restartApp",
         "saveStatusReportForRetry",
         "setLatestRollbackInfo",
+        "getTelemetryValue",
+        "setTelemetryValue",
       ].sort(),
     );
   });

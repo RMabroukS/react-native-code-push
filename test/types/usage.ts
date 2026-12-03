@@ -40,3 +40,17 @@ export async function manual(): Promise<void> {
   codePush.clearUpdates();
   await codePush.notifyAppReady();
 }
+
+// 10.0.0-alpha.2: segments and crash reporting.
+codePush.startCrashReporting({ enabled: true, sampleRate: 0.5 });
+export const Wrapped3 = codePush({ crashReporting: false, sampleRate: 0.25 })(Root);
+export function segments(): void {
+  const attrs: codePush.SegmentAttributes = codePush.setAttributes({ plan: "pro", city: "Cairo", beta: true, level: 3, old: null });
+  void attrs.plan;
+  codePush.setSegmentAttributes({ tier: "gold" });
+  const current: Record<string, string | number | boolean> = codePush.getAttributes();
+  void current;
+  codePush.clearAttributes();
+  codePush.addBreadcrumb("Opened checkout");
+  codePush.addBreadcrumb("Gallery -> Viewer", "navigation");
+}

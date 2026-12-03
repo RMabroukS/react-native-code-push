@@ -12,7 +12,21 @@ type ReportStatusDownload = (pkg: { label: string }) => Promise<void>;
  * Adds download() to remote packages and install() to local packages (beyond the metadata sent by
  * the server / stored natively).
  */
-export default function createPackageMixins(getNative: () => NativeCodePush) {
+export interface PackageMixinHooks {
+  /** An SDK event (download, install, restart), recorded as a breadcrumb. */
+  event?(message: string): void;
+  /** Called right before CodePush restarts the JS runtime. */
+  beforeRestart?(): void;
+}
+
+export default function createPackageMixins(getNative: () => NativeCodePush, hooks: PackageMixinHooks = {}) {
+  const event = (message: string) => {
+    try {
+      hooks.event?.(message);
+    } catch {
+      // ignore
+    }
+  };
   const local = {
     async install(
       this: LocalPackage,
@@ -24,10 +38,16 @@ export default function createPackageMixins(getNative: () => NativeCodePush) {
       const localPackage = this;
       const localPackageCopy = stripFunctions({ ...localPackage }); // RN deep-freezes objects sent to native in dev
       await NativeCodePush.installUpdate(localPackageCopy, installMode, minimumBackgroundDuration);
+      event(`Installed ${localPackage.label} (install mode ${installMode})`);
       if (updateInstalledCallback) {
         updateInstalledCallback();
       }
       if (installMode === InstallMode.IMMEDIATE) {
+        try {
+          hooks.beforeRestart?.();
+        } catch {
+          // ignore
+        }
         NativeCodePush.restartApp(false);
       } else {
         NativeCodePush.clearPendingRestart();
@@ -58,7 +78,9 @@ export default function createPackageMixins(getNative: () => NativeCodePush) {
       // so that the client knows what the current package version is.
       try {
         const updatePackageCopy = stripFunctions({ ...this });
+        event(`Downloading ${this.label}`);
         const downloadedPackage = await NativeCodePush.downloadUpdate(updatePackageCopy, !!downloadProgressCallback);
+        event(`Downloaded ${this.label}`);
 
         if (reportStatusDownload) {
           reportStatusDownload(this).catch((err: unknown) => {

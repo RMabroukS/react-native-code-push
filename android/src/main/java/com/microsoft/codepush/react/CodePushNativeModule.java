@@ -477,6 +477,21 @@ public class CodePushNativeModule extends NativeCodePushSpec {
             configMap.putString("clientUniqueId", mClientUniqueId);
             configMap.putString("deploymentKey", mCodePush.getDeploymentKey());
             configMap.putString("serverUrl", mCodePush.getServerUrl());
+            // Device context for segments / crash reports (no identifiers).
+            configMap.putString("platform", "android");
+            configMap.putString("osVersion", android.os.Build.VERSION.RELEASE);
+            configMap.putString("deviceModel", android.os.Build.MODEL);
+            java.util.Locale locale = java.util.Locale.getDefault();
+            configMap.putString("locale", locale.toLanguageTag());
+            if (locale.getCountry() != null && locale.getCountry().length() == 2) {
+                configMap.putString("country", locale.getCountry());
+            }
+            if (mCodePush.getCrashReportingEnabled() != null) {
+                configMap.putBoolean("crashReporting", mCodePush.getCrashReportingEnabled());
+            }
+            if (mCodePush.getCrashSampleRate() != null) {
+                configMap.putDouble("crashSampleRate", mCodePush.getCrashSampleRate());
+            }
 
             // The binary hash may be null in debug builds
             if (mBinaryContentsHash != null) {
@@ -786,6 +801,53 @@ public class CodePushNativeModule extends NativeCodePushSpec {
             mTelemetryManager.saveStatusReportForRetry(statusReport);
         } catch(CodePushUnknownException e) {
             CodePushUtils.log(e);
+        }
+    }
+
+    @Override
+    @ReactMethod(isBlockingSynchronousMethod = true)
+    public String getTelemetryValue(String key) {
+        try {
+            if (RUNNING_PACKAGE_KEY.equals(key)) {
+                return getRunningPackageJson();
+            }
+            return mCodePush.getTelemetryStore().get(key);
+        } catch (Throwable e) {
+            return "";
+        }
+    }
+
+    /** Read-only telemetry key: the package whose JS runs now (same rule as getUpdateMetadata(RUNNING)). */
+    static final String RUNNING_PACKAGE_KEY = "runningPackage";
+
+    private String getRunningPackageJson() {
+        try {
+            JSONObject result = new JSONObject();
+            result.put("appVersion", mCodePush.getAppVersion());
+            JSONObject running = null;
+            if (!mCodePush.isRunningBinaryVersion()) {
+                JSONObject currentPackage = mUpdateManager.getCurrentPackage();
+                if (currentPackage != null) {
+                    String currentHash = currentPackage.optString(CodePushConstants.PACKAGE_HASH_KEY, null);
+                    running = mSettingsManager.isPendingUpdate(currentHash) ? mUpdateManager.getPreviousPackage() : currentPackage;
+                }
+            }
+            result.put("label", running == null ? "" : running.optString("label", ""));
+            result.put("packageHash", running == null ? "" : running.optString(CodePushConstants.PACKAGE_HASH_KEY, ""));
+            result.put("deploymentKey", running == null ? "" : running.optString("deploymentKey", ""));
+            return result.toString();
+        } catch (Throwable e) {
+            return "";
+        }
+    }
+
+    @Override
+    @ReactMethod(isBlockingSynchronousMethod = true)
+    public boolean setTelemetryValue(String key, String value) {
+        try {
+            return mCodePush.getTelemetryStore().set(key, value);
+        } catch (Throwable e) {
+            return false;
         }
     }
 

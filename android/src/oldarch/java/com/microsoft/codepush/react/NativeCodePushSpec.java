@@ -96,6 +96,14 @@ public abstract class NativeCodePushSpec extends ReactContextBaseJavaModule {
   @DoNotStrip
   public abstract void saveStatusReportForRetry(ReadableMap statusReport);
 
+  @ReactMethod(isBlockingSynchronousMethod = true)
+  @DoNotStrip
+  public abstract String getTelemetryValue(String key);
+
+  @ReactMethod(isBlockingSynchronousMethod = true)
+  @DoNotStrip
+  public abstract boolean setTelemetryValue(String key, String value);
+
   @ReactMethod
   @DoNotStrip
   public abstract void downloadAndReplaceCurrentBundle(String remoteBundleUrl);

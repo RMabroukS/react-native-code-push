@@ -7,6 +7,29 @@ export type HandleBinaryVersionMismatchCallback = (update: RemotePackage) => voi
 export interface CodePushOptions extends SyncOptions {
   /** When to check for updates (default: CheckFrequency.ON_APP_START). */
   checkFrequency?: CheckFrequency;
+  /**
+   * Crash and session reporting to the configured CodePush server (default: true; release builds
+   * only). `false` turns it off and deletes queued reports. The native key CodePushCrashReporting
+   * = false (Info.plist / strings.xml) turns it off as well and wins over this option.
+   */
+  crashReporting?: boolean;
+  /**
+   * Fraction of devices (0..1) that send crash and session reports (default 1, or
+   * CodePushCrashSampleRate). Chosen per device, so a device sends all or nothing.
+   */
+  sampleRate?: number;
+}
+
+/** Custom segment attribute values (codePush.setAttributes). */
+export type SegmentAttributeValue = string | number | boolean;
+export type SegmentAttributes = Record<string, SegmentAttributeValue>;
+
+/** Crash reporting settings (codePush.startCrashReporting / the codePush() options). */
+export interface CrashReportingOptions {
+  /** Default true. */
+  enabled?: boolean;
+  /** 0..1, default 1. */
+  sampleRate?: number;
 }
 
 export interface DownloadProgress {
@@ -111,4 +134,18 @@ export interface NativeConfiguration {
   /** Hash of the JS bundle + assets shipped inside the binary (when available). */
   packageHash?: string;
   buildVersion?: string;
+  /** "ios" | "android" (10.0.0-alpha.2 native layer). */
+  platform?: string;
+  /** OS version (Android Build.VERSION.RELEASE, iOS systemVersion). */
+  osVersion?: string;
+  /** Hardware model (Android Build.MODEL, iOS utsname machine, e.g. "iPhone15,2"). */
+  deviceModel?: string;
+  /** BCP 47 tag of the device locale. */
+  locale?: string;
+  /** Region of the device locale settings (ISO 3166-1 alpha-2), not a geolocation. */
+  country?: string;
+  /** CodePushCrashReporting (Info.plist / strings.xml), when set. */
+  crashReporting?: boolean;
+  /** CodePushCrashSampleRate (Info.plist / strings.xml), when set. */
+  crashSampleRate?: number;
 }

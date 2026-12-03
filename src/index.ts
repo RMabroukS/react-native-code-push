@@ -30,6 +30,9 @@ declare namespace CodePush {
   type Package = Types.Package;
   type DownloadProgress = Types.DownloadProgress;
   type StatusReport = Types.StatusReport;
+  type CrashReportingOptions = Types.CrashReportingOptions;
+  type SegmentAttributes = Types.SegmentAttributes;
+  type SegmentAttributeValue = Types.SegmentAttributeValue;
 }
 
 const CodePush = CodePushImpl;
@@ -39,6 +42,9 @@ export default CodePush;
 export { InstallMode, SyncStatus, UpdateState, DeploymentStatus, CheckFrequency } from "./constants";
 export type {
   CodePushOptions,
+  CrashReportingOptions,
+  SegmentAttributes,
+  SegmentAttributeValue,
   DownloadProgress,
   DownloadProgressCallback,
   HandleBinaryVersionMismatchCallback,
@@ -59,6 +65,8 @@ export {
   CodePushPackageError,
   type AcquisitionConfig,
   type AcquisitionOptions,
+  type DeviceContext,
+  type ReportEventsResult,
   type QueryPackage,
   type RemotePackageInfo,
   type UpdateCheckResult,

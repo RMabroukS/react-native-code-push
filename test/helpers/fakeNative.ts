@@ -25,6 +25,8 @@ export class FakeNativeCodePush implements Spec {
   downloader: (url: string) => Promise<Uint8Array> = async (url) => new Uint8Array(await (await fetch(url)).arrayBuffer());
   lastDownloadBytes: Uint8Array | null = null;
   allowed = true;
+  /** CodePushTelemetry/<key>.json files. */
+  telemetryFiles: Record<string, string> = {};
 
   constructor(config: Record<string, unknown>) {
     this.config = config;
@@ -102,6 +104,24 @@ export class FakeNativeCodePush implements Spec {
   }
   saveStatusReportForRetry(statusReport: Object) {
     this.savedForRetry.push(statusReport as Record<string, unknown>);
+  }
+  getTelemetryValue(key: string): string {
+    if (key === "runningPackage") {
+      const running = this.currentPackage && this.pendingHash === this.currentPackage.packageHash ? this.previousPackage : this.currentPackage;
+      return JSON.stringify({
+        appVersion: this.config.appVersion ?? "",
+        label: running?.label ?? "",
+        packageHash: running?.packageHash ?? "",
+        deploymentKey: (running?.deploymentKey as string) ?? "",
+      });
+    }
+    return this.telemetryFiles[key] ?? "";
+  }
+  setTelemetryValue(key: string, value: string): boolean {
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(key)) return false;
+    if (value) this.telemetryFiles[key] = value;
+    else delete this.telemetryFiles[key];
+    return true;
   }
   downloadAndReplaceCurrentBundle(_remoteBundleUrl: string) {}
   addListener(_eventName: string) {}
