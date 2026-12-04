@@ -33,6 +33,8 @@ declare namespace CodePush {
   type CrashReportingOptions = Types.CrashReportingOptions;
   type SegmentAttributes = Types.SegmentAttributes;
   type SegmentAttributeValue = Types.SegmentAttributeValue;
+  type StoreUpdatePrompt = Types.StoreUpdatePrompt;
+  type StoreUpdateRequirement = Types.StoreUpdateRequirement;
 }
 
 const CodePush = CodePushImpl;
@@ -54,6 +56,8 @@ export type {
   RemotePackage,
   RollbackRetryOptions,
   StatusReport,
+  StoreUpdatePrompt,
+  StoreUpdateRequirement,
   SyncOptions,
   SyncStatusChangedCallback,
   UpdateDialog,
@@ -70,4 +74,6 @@ export {
   type QueryPackage,
   type RemotePackageInfo,
   type UpdateCheckResult,
+  type UpdateCheckDetails,
+  parseStoreUpdate,
 } from "./acquisition";

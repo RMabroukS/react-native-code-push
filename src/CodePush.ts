@@ -1,5 +1,5 @@
 import * as React from "react";
-import { AppState, Platform } from "react-native";
+import { AppState, Linking, Platform } from "react-native";
 import hoistStatics from "hoist-non-react-statics";
 
 import {
@@ -8,11 +8,14 @@ import {
   type QueryPackage,
   type RemotePackageInfo,
   type ReportEventsResult,
+  type StoreUpdateRequirement,
+  type UpdateCheckDetails,
 } from "./acquisition";
 import { Alert, type DialogButton } from "./AlertAdapter";
 import {
   CheckFrequency,
   DEFAULT_ROLLBACK_RETRY_OPTIONS,
+  DEFAULT_STORE_UPDATE_PROMPT,
   DEFAULT_UPDATE_DIALOG,
   DeploymentStatus,
   InstallMode,
@@ -34,6 +37,7 @@ import type {
   RemotePackage,
   RollbackRetryOptions,
   StatusReport,
+  StoreUpdatePrompt,
   SyncOptions,
   SyncStatusChangedCallback,
   UpdateDialog,
@@ -46,6 +50,8 @@ export interface AcquisitionSdkLike {
   reportStatusDownload: AcquisitionClient["reportStatusDownload"];
   /** SDK protocol v1 device reports (optional for replacement clients). */
   reportEvents?: AcquisitionClient["reportEvents"];
+  /** 10.0.0-alpha.3: update check + minimum supported version (optional for replacement clients). */
+  queryUpdate?(queryPackage: QueryPackage): Promise<UpdateCheckDetails>;
 }
 export type AcquisitionSdkConstructor = new (config: AcquisitionConfig) => AcquisitionSdkLike;
 
@@ -95,6 +101,22 @@ async function checkForUpdate(
   deploymentKey: string | null = null,
   handleBinaryVersionMismatchCallback: HandleBinaryVersionMismatchCallback | null = null,
 ): Promise<RemotePackage | null> {
+  return (await checkForUpdateDetailed(deploymentKey, handleBinaryVersionMismatchCallback)).remotePackage;
+}
+
+/**
+ * 10.0.0-alpha.3: asks the server for the deployment's minimum supported binary version. Resolves
+ * null when none is set (or the server does not support it); `required` is true when this binary
+ * is below it and the user should update from the store.
+ */
+async function getUpdateRequirement(deploymentKey: string | null = null): Promise<StoreUpdateRequirement | null> {
+  return (await checkForUpdateDetailed(deploymentKey, null)).storeUpdate;
+}
+
+async function checkForUpdateDetailed(
+  deploymentKey: string | null,
+  handleBinaryVersionMismatchCallback: HandleBinaryVersionMismatchCallback | null,
+): Promise<{ remotePackage: RemotePackage | null; storeUpdate: StoreUpdateRequirement | null }> {
   /*
    * Before we ask the server if an update exists, we
    * need to retrieve three pieces of information from the
@@ -137,7 +159,18 @@ async function checkForUpdate(
   }
 
   telemetry.event("Checking for update");
-  const update = await sdk.queryUpdateWithCurrentPackage(queryPackage);
+  let update: Awaited<ReturnType<AcquisitionSdkLike["queryUpdateWithCurrentPackage"]>>;
+  let storeUpdate: StoreUpdateRequirement | null = null;
+  if (typeof sdk.queryUpdate === "function") {
+    const details = await sdk.queryUpdate(queryPackage);
+    update = details.update;
+    storeUpdate = details.storeUpdate;
+  } else {
+    update = await sdk.queryUpdateWithCurrentPackage(queryPackage);
+  }
+  if (storeUpdate && storeUpdate.required) {
+    log(`This binary (${config.appVersion}) is below the minimum supported version ${storeUpdate.minAppVersion}: update from the store.`);
+  }
 
   /*
    * There are four cases where checkForUpdate will resolve to null:
@@ -164,7 +197,7 @@ async function checkForUpdate(
         handleBinaryVersionMismatchCallback(update as unknown as RemotePackage);
       }
     }
-    return null;
+    return { remotePackage: null, storeUpdate };
   }
 
   const remoteInfo: RemotePackageInfo = update;
@@ -172,7 +205,7 @@ async function checkForUpdate(
     (localPackage && remoteInfo.packageHash === localPackage.packageHash) ||
     ((!localPackage || (localPackage as { _isDebugOnly?: boolean })._isDebugOnly) && config.packageHash === remoteInfo.packageHash)
   ) {
-    return null;
+    return { remotePackage: null, storeUpdate };
   }
 
   const remotePackage = {
@@ -181,7 +214,36 @@ async function checkForUpdate(
   } as unknown as RemotePackage;
   remotePackage.failedInstall = await getNativeCodePush().isFailedUpdate(remotePackage.packageHash);
   remotePackage.deploymentKey = deploymentKey || (nativeConfig.deploymentKey ?? "");
-  return remotePackage;
+  remotePackage.storeUpdateRequired = !!(storeUpdate && storeUpdate.required);
+  remotePackage.storeUpdate = storeUpdate;
+  return { remotePackage, storeUpdate };
+}
+
+/** sync({ storeUpdatePrompt }): asks the user to update from the store. Resolves when a button is pressed. */
+function showStoreUpdatePrompt(option: StoreUpdatePrompt | true, requirement: StoreUpdateRequirement): Promise<void> {
+  const custom: StoreUpdatePrompt = typeof option === "object" && option ? option : {};
+  const prompt = { ...DEFAULT_STORE_UPDATE_PROMPT, ...custom };
+  const message = custom.message || requirement.message || DEFAULT_STORE_UPDATE_PROMPT.message;
+  return new Promise<void>((resolve) => {
+    const buttons: DialogButton[] = [];
+    if (prompt.allowLater) {
+      buttons.push({ text: prompt.laterButtonLabel, onPress: () => resolve() });
+    }
+    buttons.push({
+      text: prompt.updateButtonLabel,
+      onPress: () => {
+        if (requirement.storeUrl) {
+          Promise.resolve(Linking.openURL(requirement.storeUrl)).catch((error: unknown) =>
+            log(`Could not open the store page ${requirement.storeUrl}: ${(error as Error)?.message ?? error}`),
+          );
+        } else {
+          log("A store update is required, but the server has no store URL for this platform.");
+        }
+        resolve();
+      },
+    });
+    Alert.alert(prompt.title, message, buttons);
+  });
 }
 
 const getConfiguration = (() => {
@@ -517,6 +579,7 @@ async function syncInternal(
     mandatoryInstallMode: InstallMode.IMMEDIATE,
     minimumBackgroundDuration: 0,
     updateDialog: null as UpdateDialog | true | null,
+    storeUpdatePrompt: false as StoreUpdatePrompt | boolean,
     ...options,
   };
 
@@ -559,6 +622,9 @@ async function syncInternal(
             case SyncStatus.UNKNOWN_ERROR:
               log("An unknown error occurred.");
               break;
+            case SyncStatus.STORE_UPDATE_REQUIRED:
+              log("This version is no longer supported: the user was asked to update from the store.");
+              break;
           }
         };
   const statusCallback: SyncStatusChangedCallback = (syncStatus) => {
@@ -570,7 +636,15 @@ async function syncInternal(
     await CodePush.notifyApplicationReady();
 
     statusCallback(SyncStatus.CHECKING_FOR_UPDATE);
-    const remotePackage = await checkForUpdate(syncOptions.deploymentKey, handleBinaryVersionMismatchCallback ?? null);
+    const { remotePackage, storeUpdate } = await checkForUpdateDetailed(syncOptions.deploymentKey, handleBinaryVersionMismatchCallback ?? null);
+
+    // 10.0.0-alpha.3: below the minimum supported version, ask for a store update instead of an OTA install.
+    if (syncOptions.storeUpdatePrompt && storeUpdate && storeUpdate.required) {
+      statusCallback(SyncStatus.AWAITING_USER_ACTION);
+      await showStoreUpdatePrompt(syncOptions.storeUpdatePrompt as StoreUpdatePrompt | true, storeUpdate);
+      statusCallback(SyncStatus.STORE_UPDATE_REQUIRED);
+      return SyncStatus.STORE_UPDATE_REQUIRED;
+    }
 
     const doDownloadAndInstall = async (): Promise<SyncStatus> => {
       statusCallback(SyncStatus.DOWNLOADING_PACKAGE);
@@ -764,6 +838,7 @@ function codePushify<C extends AnyComponent>(options: CodePushOptions | C = {}):
 const CodePush = Object.assign(codePushify, {
   AcquisitionSdk: AcquisitionClient as AcquisitionSdkConstructor,
   checkForUpdate,
+  getUpdateRequirement,
   getConfiguration,
   getCurrentPackage,
   getUpdateMetadata,
@@ -790,6 +865,7 @@ const CodePush = Object.assign(codePushify, {
   UpdateState,
   DeploymentStatus,
   DEFAULT_UPDATE_DIALOG: DEFAULT_UPDATE_DIALOG as Required<UpdateDialog>,
+  DEFAULT_STORE_UPDATE_PROMPT: DEFAULT_STORE_UPDATE_PROMPT as Required<StoreUpdatePrompt>,
   DEFAULT_ROLLBACK_RETRY_OPTIONS: DEFAULT_ROLLBACK_RETRY_OPTIONS as Required<RollbackRetryOptions>,
 });
 

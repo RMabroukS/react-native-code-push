@@ -1,4 +1,7 @@
+import type { StoreUpdateRequirement } from "./acquisition";
 import type { CheckFrequency, DeploymentStatus, InstallMode, SyncStatus } from "./constants";
+
+export type { StoreUpdateRequirement };
 
 export type DownloadProgressCallback = (progress: DownloadProgress) => void;
 export type SyncStatusChangedCallback = (status: SyncStatus) => void;
@@ -75,6 +78,30 @@ export interface RemotePackage extends Package {
   download(downloadProgressCallback?: DownloadProgressCallback): Promise<LocalPackage>;
   /** The URL at which the package is available for download. */
   downloadUrl: string;
+  /**
+   * 10.0.0-alpha.3: true when this binary is below the deployment's minimum supported version
+   * (the user should update from the store). False when no minimum is set.
+   */
+  storeUpdateRequired?: boolean;
+  /** 10.0.0-alpha.3: the deployment's minimum supported version, or null when none is set. */
+  storeUpdate?: StoreUpdateRequirement | null;
+}
+
+/** Texts and behaviour of the built-in "update from the store" prompt (sync option storeUpdatePrompt). */
+export interface StoreUpdatePrompt {
+  /** Default "Update required". */
+  title?: string;
+  /**
+   * Default: the message the app's admins set on the server, else "This version of the app is no
+   * longer supported. Please update to the latest version.". Setting it here wins over both.
+   */
+  message?: string;
+  /** Opens the store page. Default "Update". */
+  updateButtonLabel?: string;
+  /** Shown only with allowLater. Default "Later". */
+  laterButtonLabel?: string;
+  /** Adds a "Later" button that closes the prompt (default false: the only button opens the store). */
+  allowLater?: boolean;
 }
 
 export interface SyncOptions {
@@ -92,6 +119,12 @@ export interface SyncOptions {
   rollbackRetryOptions?: RollbackRetryOptions;
   /** Ignore updates that were rolled back before (default: true). */
   ignoreFailedUpdates?: boolean;
+  /**
+   * 10.0.0-alpha.3: when this binary is below the deployment's minimum supported version, show a
+   * prompt that opens the store page instead of installing an OTA update (true = default English
+   * texts). sync then resolves SyncStatus.STORE_UPDATE_REQUIRED. Default: off (sync behaves as before).
+   */
+  storeUpdatePrompt?: StoreUpdatePrompt | boolean;
 }
 
 export interface UpdateDialog {

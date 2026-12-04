@@ -1,5 +1,27 @@
 # Changelog
 
+## 10.0.0-alpha.3 (unreleased)
+
+Device side of the CodePush Console "Minimum supported version" (force a store update). JavaScript
+only, additive: servers without the feature never send the fields and nothing changes.
+
+### Added
+- The update check reads the optional `update_info` fields `min_app_version`, `force_store_update`,
+  `store_url` and `store_update_message` (`parseStoreUpdate`, `AcquisitionClient.queryUpdate()`;
+  `queryUpdateWithCurrentPackage()` is unchanged).
+- `codePush.getUpdateRequirement(deploymentKey?)` resolves `{ minAppVersion, required, storeUrl,
+  message }` or `null`; `RemotePackage.storeUpdateRequired` / `storeUpdate` on what
+  `checkForUpdate()` returns.
+- `sync({ storeUpdatePrompt: true | { title, message, updateButtonLabel, laterButtonLabel,
+  allowLater } })`: below the minimum, a prompt opens the store page (`Linking.openURL`) instead of an
+  OTA install; resolves the new `SyncStatus.STORE_UPDATE_REQUIRED` (9). English defaults in
+  `DEFAULT_STORE_UPDATE_PROMPT`; the admins' server message is used unless the app sets `message`.
+- TypeScript: `StoreUpdateRequirement`, `StoreUpdatePrompt`, `UpdateCheckDetails`.
+
+### Compatibility
+- Replacement acquisition clients (`setUpTestDependencies`) without `queryUpdate` keep working; the
+  requirement is then `null`.
+
 ## 10.0.0-alpha.2 (unreleased)
 
 Device side of CodePush Console Phase 2 wave 3 ("SDK protocol v1": segments and crash reporting).

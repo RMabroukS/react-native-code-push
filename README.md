@@ -310,6 +310,62 @@ codePush.clearAttributes();
 Servers that do not know segments ignore the extra query parameters (an older code-push-server
 includes them in its update-check cache key, which only lowers its cache hit rate).
 
+## Minimum supported version (force a store update)
+
+On a CodePush Console server (polish round or later) an Owner or Admin can set, per deployment, the
+**minimum supported binary version** (e.g. `2.4.0`), with an optional message and App Store / Google
+Play URLs. Devices whose binary (`appVersion`) is older are told to update from the store. The server
+sends this with every update check; this SDK (10.0.0-alpha.3+) reads it:
+
+```ts
+import codePush from "@rmabrouks/react-native-code-push";
+
+// 1. Built-in prompt: sync() shows "Update required" and opens the store page instead of installing
+//    an OTA update, then resolves SyncStatus.STORE_UPDATE_REQUIRED.
+codePush.sync({ storeUpdatePrompt: true });
+
+// Texts are configurable (English defaults in codePush.DEFAULT_STORE_UPDATE_PROMPT):
+codePush.sync({
+  storeUpdatePrompt: {
+    title: "تحديث مطلوب",
+    message: "هذا الإصدار لم يعد مدعومًا. حدّث التطبيق من المتجر.",
+    updateButtonLabel: "تحديث",
+    laterButtonLabel: "لاحقًا",
+    allowLater: false, // true adds a "Later" button that just closes the prompt
+  },
+});
+
+// Works with the HOC too: codePush({ checkFrequency: ..., storeUpdatePrompt: true })(App)
+
+// 2. Your own UI: ask the server (one update check) ...
+const requirement = await codePush.getUpdateRequirement(); // null when no minimum is set
+if (requirement?.required) {
+  // requirement.minAppVersion ("2.4.0"), requirement.storeUrl (for this platform, or null),
+  // requirement.message (the admins' text, or null)
+}
+
+// ... or read the flag on an update that checkForUpdate() found:
+const update = await codePush.checkForUpdate();
+if (update?.storeUpdateRequired) {
+  /* update.storeUpdate has the same fields */
+}
+```
+
+- Message priority in the built-in prompt: your `message` option, else the message the admins set in
+  the console, else the English default. The only button (unless `allowLater`) opens `storeUrl` with
+  `Linking.openURL`; without a URL for this platform it just closes the prompt (and logs).
+- `sync()` without `storeUpdatePrompt` behaves exactly as before (it still installs OTA updates the
+  server offers to the old binary). With the option, a device below the minimum gets no OTA install
+  from that sync.
+- The prompt is shown on every `sync()` while the binary stays below the minimum (for example on each
+  app start with the default `checkFrequency`), so a user who comes back from the store without
+  updating sees it again.
+- Wire format (`update_info`, only present when a minimum is set): `min_app_version`,
+  `force_store_update` (this binary is below it: the server compares the `app_version` the check
+  sent), `store_url` (picked for the `platform` the check sent), `store_update_message`. Older SDKs and
+  the Microsoft SDK ignore these fields; servers without the feature never send them, and
+  `getUpdateRequirement()` then resolves `null`.
+
 ## Crash reporting
 
 The SDK reports to the configured CodePush server (`POST <serverUrl>/v0.1/public/codepush/report_events`):
@@ -437,6 +493,8 @@ Behaviour changes:
 ## API
 
 `codePush(options?)(Component)` / `codePush(Component)`, `checkForUpdate(deploymentKey?, onBinaryVersionMismatch?)`,
+`getUpdateRequirement(deploymentKey?)` (minimum supported version; `sync` option `storeUpdatePrompt`,
+`SyncStatus.STORE_UPDATE_REQUIRED`, `DEFAULT_STORE_UPDATE_PROMPT`),
 `sync(options?, onStatus?, onProgress?, onBinaryVersionMismatch?)`, `getUpdateMetadata(updateState?)`,
 `getCurrentPackage()`, `notifyAppReady()`, `restartApp(onlyIfUpdateIsPending?)`, `allowRestart()`,
 `disallowRestart()`, `clearUpdates()`, `getConfiguration()`, segments (`setAttributes(attrs)` /
@@ -486,6 +544,8 @@ Architecture glue), `example/` (React Native 0.88 app, see its README).
   checked against the server; the native additions (telemetry file store, synchronous
   `getTelemetryValue`/`setTelemetryValue`, exception markers, device fields in `getConfiguration`)
   were not compiled or run on a device. See CHANGELOG.
+- 10.0.0-alpha.3 (minimum supported version) is JavaScript only (no native change); the prompt uses
+  the same `Alert` adapter as the update dialog and React Native's `Linking`.
 
 ## License
 
