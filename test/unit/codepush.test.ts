@@ -288,6 +288,7 @@ describe("public API surface", () => {
     const { default: CodePush } = await load(native);
     for (const name of [
       "checkForUpdate",
+      "getUpdateRequirement",
       "getConfiguration",
       "getCurrentPackage",
       "getUpdateMetadata",
@@ -304,7 +305,7 @@ describe("public API surface", () => {
       expect(typeof (CodePush as unknown as Record<string, unknown>)[name]).toBe("function");
     }
     expect(CodePush.InstallMode).toMatchObject({ IMMEDIATE: 0, ON_NEXT_RESTART: 1, ON_NEXT_RESUME: 2, ON_NEXT_SUSPEND: 3 });
-    expect(CodePush.SyncStatus).toMatchObject({ UP_TO_DATE: 0, UPDATE_INSTALLED: 1, UPDATE_IGNORED: 2, UNKNOWN_ERROR: 3, SYNC_IN_PROGRESS: 4, CHECKING_FOR_UPDATE: 5, AWAITING_USER_ACTION: 6, DOWNLOADING_PACKAGE: 7, INSTALLING_UPDATE: 8 });
+    expect(CodePush.SyncStatus).toMatchObject({ UP_TO_DATE: 0, UPDATE_INSTALLED: 1, UPDATE_IGNORED: 2, UNKNOWN_ERROR: 3, SYNC_IN_PROGRESS: 4, CHECKING_FOR_UPDATE: 5, AWAITING_USER_ACTION: 6, DOWNLOADING_PACKAGE: 7, INSTALLING_UPDATE: 8, STORE_UPDATE_REQUIRED: 9 });
     expect(CodePush.CheckFrequency).toMatchObject({ ON_APP_START: 0, ON_APP_RESUME: 1, MANUAL: 2 });
     expect(CodePush.UpdateState).toMatchObject({ RUNNING: 0, PENDING: 1, LATEST: 2 });
     expect(CodePush.DeploymentStatus).toEqual({ FAILED: "DeploymentFailed", SUCCEEDED: "DeploymentSucceeded" });

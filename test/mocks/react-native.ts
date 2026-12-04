@@ -6,6 +6,8 @@ type Listener = (...args: unknown[]) => void;
 
 interface MockState {
   platform: { OS: "android" | "ios" };
+  alert?: { alert: (...args: unknown[]) => void };
+  linking?: { opened: string[]; openURL(url: string): Promise<void> };
   deviceListeners: Map<string, Set<Listener>>;
   appStateListeners: Set<Listener>;
   nativeModules: Record<string, unknown>;
@@ -61,8 +63,18 @@ export function __setAppState(newState: string) {
   [...state.appStateListeners].forEach((l) => l(newState));
 }
 
-export const Alert = {
+/** One object for every module instance (tests spy on it). */
+export const Alert = (state.alert ??= {
   alert: (..._args: unknown[]) => {},
-};
+});
+
+/** Linking.openURL calls are recorded in Linking.opened (tests); one object for every module instance. */
+export const Linking = (state.linking ??= {
+  opened: [] as string[],
+  openURL(url: string): Promise<void> {
+    state.linking!.opened.push(url);
+    return Promise.resolve();
+  },
+});
 
 export type TurboModule = Record<string, unknown>;

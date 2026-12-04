@@ -23,6 +23,12 @@
  *   POST {serverUrl}/v0.1/public/codepush/report_events
  *        { protocol: 1, deployment_key, client_unique_id, app_version, label, platform, os_version,
  *          device_model, sdk_version, sessions: [...], errors: [...] }   -> 202
+ *
+ * Minimum supported version (CodePush Console, 10.0.0-alpha.3), optional fields of update_info
+ * that are present only when the deployment has a minimum set (older servers never send them):
+ *
+ *   min_app_version (string), force_store_update (boolean: this binary is below it),
+ *   store_url (string | null, for the platform the check sent), store_update_message (string | null)
  */
 import { DeploymentStatus } from "./constants";
 import { PLUGIN_NAME, PLUGIN_VERSION } from "./version";
@@ -96,6 +102,27 @@ export interface BinaryVersionMismatch {
 
 export type UpdateCheckResult = RemotePackageInfo | BinaryVersionMismatch | null;
 
+/**
+ * The deployment's minimum supported binary version, as the server sent it with the update check
+ * (null when none is set or the server does not support it).
+ */
+export interface StoreUpdateRequirement {
+  /** The lowest binary version the deployment supports, e.g. "2.4.0". */
+  minAppVersion: string;
+  /** True when this binary (app_version of the check) is below it: the user must update from the store. */
+  required: boolean;
+  /** Store page for this platform, if the server has one. */
+  storeUrl: string | null;
+  /** Text set by the app's admins, if any. */
+  message: string | null;
+}
+
+/** queryUpdate(): the update check answer plus the store-update requirement. */
+export interface UpdateCheckDetails {
+  update: UpdateCheckResult;
+  storeUpdate: StoreUpdateRequirement | null;
+}
+
 export class CodePushHttpError extends Error {
   readonly statusCode: number;
   constructor(message: string, statusCode: number) {
@@ -131,6 +158,25 @@ interface UpdateInfoResponse {
   is_mandatory?: boolean;
   package_size?: number;
   description?: string;
+  min_app_version?: string;
+  force_store_update?: boolean;
+  store_url?: string | null;
+  store_update_message?: string | null;
+}
+
+/** The store-update fields of update_info, or null (absent, or malformed: never throws). */
+export function parseStoreUpdate(updateInfo: unknown): StoreUpdateRequirement | null {
+  if (!updateInfo || typeof updateInfo !== "object") return null;
+  const info = updateInfo as Record<string, unknown>;
+  const min = info.min_app_version ?? info.minAppVersion;
+  if (typeof min !== "string" || !min) return null;
+  const text = (value: unknown): string | null => (typeof value === "string" && value.length > 0 ? value : null);
+  return {
+    minAppVersion: min,
+    required: (info.force_store_update ?? info.forceStoreUpdate) === true,
+    storeUrl: text(info.store_url ?? info.storeUrl),
+    message: text(info.store_update_message ?? info.storeUpdateMessage),
+  };
 }
 
 export function queryStringify(params: Record<string, unknown>): string {
@@ -189,6 +235,14 @@ export class AcquisitionClient {
 
   /** Asks the server whether there is an update for the given (currently running) package. */
   async queryUpdateWithCurrentPackage(currentPackage: QueryPackage): Promise<UpdateCheckResult> {
+    return (await this.queryUpdate(currentPackage)).update;
+  }
+
+  /**
+   * Same request as queryUpdateWithCurrentPackage, also returning the deployment's minimum
+   * supported version (10.0.0-alpha.3).
+   */
+  async queryUpdate(currentPackage: QueryPackage): Promise<UpdateCheckDetails> {
     if (!currentPackage || !currentPackage.appVersion) {
       throw new CodePushPackageError("Calling common acquisition SDK with incorrect package");
     }
@@ -212,15 +266,16 @@ export class AcquisitionClient {
       throw new CodePushHttpError(`Invalid update check response from ${url}: ${body.slice(0, 200)}`, 200);
     }
 
+    const storeUpdate = parseStoreUpdate(updateInfo);
     if (!updateInfo) {
-      return null;
+      return { update: null, storeUpdate };
     } else if (updateInfo.update_app_version) {
-      return { updateAppVersion: true, appVersion: updateInfo.target_binary_range ?? updateInfo.app_version ?? "" };
+      return { update: { updateAppVersion: true, appVersion: updateInfo.target_binary_range ?? updateInfo.app_version ?? "" }, storeUpdate };
     } else if (!updateInfo.is_available) {
-      return null;
+      return { update: null, storeUpdate };
     }
 
-    return {
+    const update: RemotePackageInfo = {
       deploymentKey: this.deploymentKey,
       description: updateInfo.description ?? "",
       label: updateInfo.label ?? "",
@@ -230,6 +285,7 @@ export class AcquisitionClient {
       packageSize: updateInfo.package_size ?? 0,
       downloadUrl: updateInfo.download_url ?? "",
     };
+    return { update, storeUpdate };
   }
 
   /**

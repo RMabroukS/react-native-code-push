@@ -1,6 +1,6 @@
 {
   "name": "@rmabrouks/react-native-code-push",
-  "version": "10.0.0-alpha.2",
+  "version": "10.0.0-alpha.3",
   "description": "React Native CodePush client (maintained fork of microsoft/react-native-code-push) for self-hosted code-push-server, with New Architecture support",
   "main": "lib/index.js",
   "types": "lib/index.d.ts",

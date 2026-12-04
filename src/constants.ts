@@ -26,6 +26,11 @@ export enum SyncStatus {
   AWAITING_USER_ACTION = 6,
   DOWNLOADING_PACKAGE = 7,
   INSTALLING_UPDATE = 8,
+  /**
+   * 10.0.0-alpha.3: this binary is below the deployment's minimum supported version and
+   * sync({ storeUpdatePrompt }) asked the user to update from the store (no OTA update installed).
+   */
+  STORE_UPDATE_REQUIRED = 9,
 }
 
 /** Indicates the state that an update is currently in. */
@@ -57,6 +62,15 @@ export const DEFAULT_UPDATE_DIALOG = {
   optionalInstallButtonLabel: "Install",
   optionalUpdateMessage: "An update is available. Would you like to install it?",
   title: "Update available",
+};
+
+/** Default texts of sync({ storeUpdatePrompt: true }) (English; every field can be overridden). */
+export const DEFAULT_STORE_UPDATE_PROMPT = {
+  title: "Update required",
+  message: "This version of the app is no longer supported. Please update to the latest version.",
+  updateButtonLabel: "Update",
+  laterButtonLabel: "Later",
+  allowLater: false,
 };
 
 export const DEFAULT_ROLLBACK_RETRY_OPTIONS = {

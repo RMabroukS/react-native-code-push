@@ -54,3 +54,26 @@ export function segments(): void {
   codePush.addBreadcrumb("Opened checkout");
   codePush.addBreadcrumb("Gallery -> Viewer", "navigation");
 }
+
+// 10.0.0-alpha.3: minimum supported version (force a store update).
+async function minVersionUsage(): Promise<void> {
+  const requirement: codePush.StoreUpdateRequirement | null = await codePush.getUpdateRequirement();
+  if (requirement && requirement.required) {
+    const url: string | null = requirement.storeUrl;
+    const text: string | null = requirement.message;
+    void url;
+    void text;
+  }
+  const prompt: codePush.StoreUpdatePrompt = { title: "Update required", allowLater: true };
+  const status: codePush.SyncStatus = await codePush.sync({ storeUpdatePrompt: prompt });
+  if (status === codePush.SyncStatus.STORE_UPDATE_REQUIRED) {
+    // the user was asked to update from the store
+  }
+  await codePush.sync({ storeUpdatePrompt: true });
+  const update = await codePush.checkForUpdate();
+  const flag: boolean | undefined = update?.storeUpdateRequired;
+  void flag;
+  const defaults: Required<codePush.StoreUpdatePrompt> = codePush.DEFAULT_STORE_UPDATE_PROMPT;
+  void defaults;
+}
+void minVersionUsage;
